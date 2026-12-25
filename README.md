@@ -2,9 +2,13 @@
 
 FoxOS 是一款本地项目工作台。项目负责人可以沿着流程图查看每一步做了什么，打开技术卡比较方案和实现依据，或在某个版本上追问。开发助手可以通过 MCP 直接记录决策、实验和验证结果。
 
+**[下载 Windows x64 桌面版](https://github.com/extremetarn/FoxOS/releases/latest/download/FoxOS-Windows-x64.zip)** · [版本说明和 SHA-256 校验文件](https://github.com/extremetarn/FoxOS/releases/latest)
+
+完整解压后双击 `FoxOS/FoxOS.exe`，无需另装 Node.js。适用于 Windows 10 或 11 x64，需 .NET Framework 4.8 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。程序尚未签名。
+
 ![FoxOS 项目总览，展示项目流程、技术档案和本轮记录](docs/images/foxos-home-1440.png)
 
-## 运行工作台
+## 从源码运行浏览器版
 
 安装 [Node.js](https://nodejs.org/) 24.12 或更新版本，然后在终端运行
 
@@ -29,7 +33,7 @@ npm start
 
 项目数据默认存储在当前用户主目录下的 `.foxos/local`，也可用 `FOXOS_HOME` 指向独立目录。项目档案 ZIP 便于离线阅读，无法用来恢复数据库。请单独备份数据目录，妥善保管明文导出文件。
 
-## Windows 桌面版
+## 从源码构建 Windows 桌面版
 
 在 Windows 10 或 11 x64 上准备 .NET Framework 4.8、WebView2 Runtime 和官方 Node.js x64。完成 `npm ci` 后，在 `workbench` 目录执行 `npm run desktop`，打开仓库根目录的 `output/desktop/FoxOS/FoxOS.exe`。桌面版通过本机管道访问存储，无需启动浏览器服务。
 

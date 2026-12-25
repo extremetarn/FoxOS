@@ -110,6 +110,8 @@ try {
     name: '保序去重.json',
     contentBase64: proof.toString('base64'),
   })
+  // A long identifier must wrap in both the actual round and the maturity explanation.
+  const scenario = '按接收顺序处理并发写入的事件。示例标识为 ' + 'event42'.repeat(36) + '，末项重复。'
   const measured = await tool('labWrite', {
     type: 'round',
     id,
@@ -119,6 +121,8 @@ try {
     reason: '补充最小实测',
     evidence: [attachment.attachmentId],
     fields: {
+      scenario,
+      criterion: '验证顺序和内容均与基线一致。\n保留每个标识第一次出现的位置。',
       limits: '同一组字符串，大小写敏感，输出顺序必须完全相同。',
       baselines: [
         {
@@ -189,19 +193,32 @@ try {
   await visible('两种输出一致。')
   await page.reload()
   await visible('两种输出一致。')
-  for (const width of [1360, 980, 760, 498, 375]) {
+  await page.locator('.labBasis summary').click()
+  await page.locator('.labBasis button span').filter({ hasText: scenario }).waitFor()
+  for (const width of [1440, 1360, 980, 761, 760, 498, 421, 420, 375, 320]) {
     await page.setViewportSize({ width, height: 810 })
-    assert.equal(
-      await page.evaluate(
-        () =>
-          document.querySelector('.labMain').scrollWidth <= document.querySelector('.labMain').clientWidth &&
-          document.documentElement.scrollWidth <= innerWidth,
-      ),
-      true,
-      'overflow ' + width,
-    )
+    const layout = await page.evaluate((scenario) => {
+      const main = document.querySelector('.labMain')
+      const details = main.querySelector('.labDetails')
+      const rows = [...details.children]
+      const value = rows[0].querySelector('dd')
+      const basis = [...main.querySelectorAll('.labBasis button span')].find((s) => s.textContent.includes(scenario))
+      const wraps = (el) => el.clientHeight > parseFloat(getComputedStyle(el).lineHeight) * 1.5 &&
+        el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1
+      return {
+        contained: [document.documentElement, main, details, main.querySelector('.labTable')].every(
+          (el) => el.scrollWidth <= el.clientWidth + 1,
+        ),
+        fullRows: rows.every((row) => row.clientWidth >= details.clientWidth - 1),
+        scenario: value.textContent === scenario && wraps(value),
+        basis: !!basis && wraps(basis),
+      }
+    }, scenario)
+    assert.deepEqual(layout, { contained: true, fullRows: true, scenario: true, basis: true }, 'lab layout ' + width)
     if (width === 375) await shot('narrow')
   }
+  await page.locator('.labBasis summary').click()
+  console.log('OK: long scenario, details, maturity explanations and metrics wrap at ten widths')
   await page.setViewportSize({ width: 1360, height: 880 })
   await page.getByLabel('搜索命题').fill('不存在')
   await visible('没有匹配的命题')

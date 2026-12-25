@@ -273,9 +273,8 @@
   border-bottom: 1px solid var(--edge);
 }
 .labBasis button span {
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .labBasis button small {
   flex: none;
@@ -377,6 +376,12 @@
 }
 .labColumns section p:last-child {
   margin-bottom: 0;
+}
+/* Each row owns its label/value grid. The shared dl grid would size entire rows as columns. */
+.labDetails {
+  display: block;
+  padding: 0;
+  border: 0;
 }
 .labDetails > div {
   display: grid;
@@ -563,7 +568,6 @@
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  min-width: 440px;
   text-align: left;
 }
 .labTable th,
@@ -576,6 +580,13 @@
 }
 .labTable thead {
   background: var(--fog);
+}
+@media (max-width: 500px) {
+  .labTable th,
+  .labTable td {
+    padding: 8px 5px;
+    font-size: 13px;
+  }
 }
 .labColumns strong,
 .labPage h2,
