@@ -1,0 +1,4 @@
+interface:
+  display_name: "FoxOS 项目记录"
+  short_description: "检索技术储备池，记录项目和实践反馈，按题号实验并检查技术成熟度"
+  default_prompt: "使用 $foxos 查询本机技术储备池，按当前问题核实适用边界，回查已授权项目的技术卡和待回访记录。"

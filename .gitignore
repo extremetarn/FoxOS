@@ -1,0 +1,20 @@
+# Local data and runtime
+.foxos/
+*.sqlite*
+*.db
+*.db-*
+.env*
+*.log
+*.key
+*.pem
+# Generated output, development tools and temporary QA
+node_modules/
+dist/
+.local/
+tmp/
+output/
+test-results/
+coverage/
+.openai/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,37 @@
+{
+  "name": "foxos-workbench",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "desktop": "node desktop/build.mjs",
+    "test:desktop": "node test/desktop.mjs && node test/desktop-compat.mjs && node test/desktop-bridge.mjs",
+    "start": "node src/start.ts",
+    "mcp": "node src/mcp.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "check": "tsc --noEmit",
+    "test:ui": "npm run build && node test/ui.mjs && node test/mcp-ui.mjs && node test/laboratory-ui.mjs && node test/tech-ui.mjs",
+    "pretest": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "@phosphor-icons/react": "^2.1.10",
+    "fflate": "^0.8.4",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "~3.25.76",
+    "zod-to-json-schema": "^3.25.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "esbuild": "^0.27.0",
+    "playwright-core": "^1.66.1",
+    "prettier": "3.6.2",
+    "typescript": "~5.9.3"
+  }
+}
