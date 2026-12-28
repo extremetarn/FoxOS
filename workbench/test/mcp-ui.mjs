@@ -81,7 +81,9 @@ try {
     roundId,
     requestId: 'storage-card',
     fields: {
-      title: 'SQLite 事务与请求回执',
+      title: 'SQLite 事务',
+      choice: 'SQLite 事务',
+      options: [{ name: '独立回执文件', cost: '文件与数据库分开写入，崩溃后需要额外核对和补偿。' }],
       moduleId,
       nodeId,
       kind: '数据库',
@@ -109,6 +111,9 @@ try {
   const card = await invoke('read', { projectId, id: saved.id, history: true })
   assert.equal(card.history.length, 1)
   assert.equal(card.revision.fields.decide, input.fields.decide)
+  assert.equal(card.revision.fields.choice, input.fields.choice)
+  assert.equal(card.record.nodeId, nodeId)
+  assert.deepEqual(card.revision.fields.options, input.fields.options)
   const evidence = Buffer.from(
     JSON.stringify(
       {

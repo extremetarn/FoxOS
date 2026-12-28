@@ -165,17 +165,22 @@ try {
       moduleId,
       nodeId,
       title: 'SQLite',
+      choice: 'SQLite',
       kind: '数据库',
-      purpose: '保存本机记录',
+      purpose: '怎样保证本机记录在进程重启后依然可以回读？',
       constraint: '离线环境',
       decision: 'candidate',
-      decide: '先试用',
+      decide: 'SQLite 支持本地事务，可在重启后读取已提交的记录。',
+      options: [{ name: 'JSON 文件', cost: '需要自建原子替换与恢复机制。' }],
+      cost: '多个进程写入时需要排队。',
+      recheck: '出现持续写锁等待时复核。',
       cases: [{ key: 'restart', name: '重启回读' }],
     },
   })
   assert.equal(card.id, 'DB-01')
   const seen = await desk.request('read', { ...scope, id: card.id, history: true })
   assert.deepEqual([seen.status, seen.data.revision.rev, seen.data.revision.actor.id, seen.data.history.length], [200, 1, grant.host.id, 1])
+  assert.deepEqual([seen.data.record.nodeId, seen.data.revision.fields.choice], [nodeId, 'SQLite'])
   assert.equal((await desk.request('snapshot', scope)).data.records.filter((r) => r.id === card.id).length, 1)
 
   // ── 仓库这一套与桌面包共用同一个数据目录 ──
@@ -186,14 +191,14 @@ try {
   call(repo, owner, 'write', append('repo-2', 1, '仓库这一侧补充', { impl: '已实现' }))
   assert.equal((await desk.request('read', { ...scope, id: card.id })).data.record.rev, 2)
   assert.equal((await invoke(mcp, 'read', { ...scope, id: card.id })).record.rev, 2)
-  assert.equal((await desk.request('write', append('owner-3', 2, '负责人在桌面端补充', { decide: '沿用' }))).data.rev, 3)
+  assert.equal((await desk.request('write', append('owner-3', 2, '负责人在桌面端补充', { decide: '本地事务可以同时提交记录和修订。' }))).data.rev, 3)
   assert.deepEqual([repoRead({ id: card.id }).record.rev, repoRead({ id: card.id }).revision.actor.role], [3, 'owner'])
   await invoke(mcp, 'write', append('mcp-4', 3, '助手补充', { impl: '已验证' }))
   assert.equal(repoRead({ id: card.id }).record.rev, 4)
 
   // ── 两个进程基于同一基准并发写，只有一次成功 ──
   const [fromDesktop, fromMcp] = await Promise.all([
-    desk.request('write', append('owner-5', 4, '并发：桌面端', { decide: '并发时沿用' })),
+    desk.request('write', append('owner-5', 4, '并发：桌面端', { decide: '写事务串行化，便于校验修订的基准版本。' })),
     mcp.callTool({ name: 'write', arguments: append('mcp-5', 4, '并发：助手', { impl: '并发写入' }) }),
   ])
   const desktopWon = fromDesktop.data.rev === 5
@@ -321,7 +326,13 @@ try {
     requestId: 'internal-card', cardId: 'DB-01', cardRev: 2 } })
   assert.equal(denied.isError, true)
   const ordinary = await invoke(mcp, 'write', { ...examples[4], requestId: 'public-card', level: '普通',
-    fields: { ...examples[4].fields, title: '离线写入测试', paths: [] } })
+    fields: {
+      ...examples[4].fields,
+      purpose: '断线后重发本机请求时如何阻止重复提交？',
+      decide: 'SQLite 的唯一索引能在事务内识别已经处理过的请求。',
+      cases: [{ key: 'replay', name: '重发同一请求不新增记录' }],
+      paths: [],
+    } })
   assert.deepEqual([ordinary.id, ordinary.rev], [proposal.cardId, proposal.cardRev])
   const peer = await connect(freshConfig, (await fresh.request('issue', { name:'并发验证', projectIds:['P01'] })).data.token)
   let proposed
@@ -362,7 +373,7 @@ try {
   try {
     const title = examples[0].title
     const privateText = '在' + title + '中验证'
-    const before = (await fresh.request('poolExport')).data
+    const before = (await fresh.request('poolCard', { id: created.id })).data
     const outcomes = []
     for (const restricted of [false, true]) {
       assert.equal((await fresh.request('mark', {projectId:'P01', restricted})).data.restricted, restricted)
@@ -379,14 +390,14 @@ try {
         outcomes.push(error ? error.code + '/' + error.details?.kind : 'accepted')
       }
     }
-    const after = (await fresh.request('poolExport')).data
+    const after = (await fresh.request('poolCard', { id: created.id })).data
     const exposed = JSON.stringify(after).includes(title)
     console.log('Scoped MCP (record, entry, revision) unrestricted / restricted:', outcomes.join(', '),
-      'project name in exchange:', exposed)
+      'project name in pool:', exposed)
     assert.deepEqual(outcomes, Array(6).fill('NEEDS_INPUT/project'))
     assert.equal(exposed, false)
     assert.deepEqual(after, before)
-    console.log('OK: scoped project name refused before and after restriction; full exchange unchanged')
+    console.log('OK: scoped project name refused before and after restriction; local card unchanged')
   } finally {
     await restrictedHost.close()
   }
@@ -410,10 +421,14 @@ try {
     assert.equal((await limited.callTool({name:'labRead',arguments:{id:labId}})).isError,true)
     const card = (await fresh.request('poolCard',{id:created.id})).data
     assert.deepEqual([card.basis.count, card.revision.fields.title], [3, fields.title])
-    const pack = (await fresh.request('poolExport')).data
-    assert.equal(pack.pool.revisions.length,1)
-    assert.doesNotMatch(JSON.stringify(pack), /仅实验室可见|私有题面标记|contentBase64/)
-    console.log('OK: packaged pool, scoped host, Skill search and section, owner exchange isolation')
+    assert.equal(card.versions.length, 1)
+    assert.doesNotMatch(JSON.stringify(card), /仅实验室可见|私有题面标记|contentBase64/)
+    const catalog = await compact('techSearch', { category: '全部' }, 4096)
+    assert.equal(catalog.total, 1)
+    assert.ok(catalog.items[0].categories.length)
+    for (const route of ['poolStatus', 'poolExport', 'poolImport', 'poolSync'])
+      assert.equal((await fresh.request(route)).status, 404, route)
+    console.log('OK: packaged local pool, scoped host, category search and no exchange endpoints')
   } finally {
     await limited.close()
   }

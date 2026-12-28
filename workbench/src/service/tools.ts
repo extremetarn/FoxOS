@@ -1,3 +1,4 @@
+import { cardProse } from './card-prose.mjs'
 // 六个项目工具的实现。校验、修订与事件都在 call 给出的事务里完成，幂等账本由 call 处理。
 // 与实验室关联的项目卡或实测变动时同步更新来源验证摘要。
 import { refreshTrial } from './proposal.ts'
@@ -7,6 +8,7 @@ import { decodeAttachment, eventTimeOf, given, needs, optString, requireString }
 import { labRefViews, pinLabRefs } from './lab.ts'
 import { pinTechRefs, techRefViews } from './pool.ts'
 import { LEVELS, OUTCOME_LABEL, cardFields, ideaFields, needsOwnerFlag, nodeFields, rejectUnknown, reportFields, resultFields, roundFields } from './schema.ts'
+import { checkChoiceName, checkDuplicateSelection } from './selection.ts'
 import { computeFromRevision, outcomesOf } from './validation.ts'
 import {
   BUCKETS,
@@ -520,15 +522,31 @@ export function write(tx: Tx, actor: Actor, input: WriteInput, ctx: CallContext)
     if (head && input.fields.moduleId !== undefined && input.fields.moduleId !== (prevFields as CardFields).moduleId) {
       throw new ServiceError('FORBIDDEN_FIELD', '技术卡建档后不能换模块。', { fields: ['moduleId'], next: '去掉 moduleId，用新的请求编号重发。确需换模块请新建一张卡并说明关系。' })
     }
-    const parsed = cardFields(input.fields, prevFields, head ?? null, actor)
+    const parsed = cardProse(cardFields(input.fields, prevFields, head ?? null, actor), prevFields)
     const node = linkedNode(tx, p.id, parsed.nodeId)
+    if (head && node && node.roundId !== head.roundId && (parsed.choice || node.id !== head.nodeId)) {
+      throw needs(['nodeId'], '技术卡与流程节点必须同轮。', '用 read 查询该卡所在轮次的节点。跨轮次的独立选型应另建卡。')
+    }
+    const module = tx.get<Module>(BUCKETS.modules, key(p.id, parsed.moduleId))
+    if (!module) throw new ServiceError('NOT_FOUND', `项目 ${p.id} 里没有模块 ${parsed.moduleId}。`, { next: '先用 register {type:"module"} 登记模块。' })
+    const roundId = head ? head.roundId : roundForNew(tx, p.id, input.roundId, node)
+    const last = prevFields as CardFields | null
+    const newIdentity = !last || parsed.nodeId !== last.nodeId || parsed.choice !== last.choice || parsed.purpose !== last.purpose
+    const changed = newIdentity || parsed.kind !== last.kind || parsed.constraint !== last.constraint
+    if (changed && parsed.choice && node) {
+      const target = fieldsOf(tx, node) as NodeFields
+      checkChoiceName(parsed.choice, parsed.kind, module.title, target.title, parsed.purpose, parsed.constraint, target.goal)
+      if (newIdentity) {
+        const others = headsOf(tx, p.id)
+          .filter(h => h.type === 'card' && h.nodeId === node.id && h.id !== head?.id)
+          .map(h => ({ id: h.id, fields: fieldsOf(tx, h) as CardFields }))
+        checkDuplicateSelection(parsed, others)
+      }
+    }
     // 引用的题与轮在此钉住版本，读不到或不存在的引用让整张卡写不进去。
     // 放在节点、模块和轮次的定位之后：能沿用原请求编号修正的问题先暴露。
     const pinned = (): CardFields => ({ ...parsed, labRefs: pinLabRefs(tx, actor, parsed.labRefs), techRefs: pinTechRefs(tx, parsed.techRefs) })
     if (!head) {
-      const module = tx.get<Module>(BUCKETS.modules, key(p.id, parsed.moduleId))
-      if (!module) throw new ServiceError('NOT_FOUND', `项目 ${p.id} 里没有模块 ${parsed.moduleId}。`, { next: '先用 register {type:"module"} 登记模块。' })
-      const roundId = roundForNew(tx, p.id, input.roundId, node)
       const fields = pinned()
       id = `${module.code}-${pad(nextCounter(tx, p.id, 'card:' + module.id))}`
       rev = putRecord(tx, { ...common, ...create, type, id, roundId, moduleId: module.id, nodeId: fields.nodeId, fields })
@@ -670,7 +688,7 @@ export function read(tx: Tx, actor: Actor, input: ReadInput, ctx: CallContext): 
       .filter(h => {
         if (!q) return true
         const f = fieldsOf(tx, h) as Record<string, unknown>
-        return [h.id, h.key ?? '', f.title, f.text, f.name].some(match)
+        return [h.id, h.key ?? '', f.title, f.text, f.name, f.choice, f.purpose].some(match)
       })
       .sort((a, b) => RECORD_TYPES.indexOf(a.type) - RECORD_TYPES.indexOf(b.type) || byId(a, b))
       .map(h => viewOf(h))

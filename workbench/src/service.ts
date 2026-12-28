@@ -33,7 +33,7 @@ const allowed: Record<ToolName, string[]> = {
   context: ['projectId'],
   read: ['projectId', 'id', 'rev', 'type', 'roundId', 'q', 'history', 'limit'],
   result: ['requestId'],
-  techSearch: ['query', 'env', 'constraints', 'goals', 'limit', 'cursor', 'includePaused'],
+  techSearch: ['query', 'category', 'env', 'constraints', 'goals', 'limit', 'cursor', 'includePaused'],
   techRead: ['id', 'rev', 'op', 'section', 'cursor'],
   techWrite: [
     'requestId',

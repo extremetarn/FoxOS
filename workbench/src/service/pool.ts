@@ -1,5 +1,6 @@
+import { cardProse } from './card-prose.mjs'
 // 技术储备池的写入：从实验室入池、修订、记录、采用与回访，以及项目技术卡对储备卡的引用。
-// 检索与按段展开在 pool-read.ts，两端交换在 pool-sync.ts。幂等账本由 call 处理。
+// 检索与按段展开在 pool-read.ts。幂等账本由 call 处理。
 import { ServiceError } from './errors.ts'
 import { LAB_SUBJECT_ID, TECH_CARD_ID, TECH_OP, actorRef, isObject, key, randomHex } from './ids.ts'
 import { eventTimeOf, given, needs, requireString } from './input.ts'
@@ -25,7 +26,7 @@ import {
   visitFields,
   visibleMarks,
 } from './pool-core.ts'
-import { adoptionRow, refreshStatus, recordRow, revisionRow, visitRow } from './pool-sync.ts'
+import { adoptionRow, refreshStatus, recordRow, revisionRow, visitRow } from './pool-rows.ts'
 import {
   BUCKETS,
   type Actor,
@@ -50,7 +51,6 @@ import {
   type Tx,
 } from './types.ts'
 
-export { techExport, techImport } from './pool-sync.ts'
 
 type Reader = Pick<Tx, 'get' | 'list'>
 type Common = Pick<TechWriteOutput, 'ok' | 'endpoint' | 'onlyLocal' | 'requestId' | 'code' | 'at'>
@@ -66,7 +66,7 @@ const SHA256 = /^[0-9a-f]{64}$/
 const WRITE_TYPES: readonly TechWriteType[] = ['card', 'record', 'adopt', 'visit']
 const WHITELIST_OF: Record<TechWriteType, string> = { card: 'techCard', record: 'techRecord', adopt: 'techAdoption', visit: 'techVisit' }
 function notFound(id: string): never {
-  throw new ServiceError('NOT_FOUND', `本机没有储备卡 ${id}。`, { fields: ['id'], next: '用 techSearch 检索，或同步技术池后再试。' })
+  throw new ServiceError('NOT_FOUND', `本机没有储备卡 ${id}。`, { fields: ['id'], next: '用 techSearch 检索本机技术池，核对卡号后再试。' })
 }
 
 function cardIdOf(value: unknown): string {
@@ -181,7 +181,7 @@ function enterCard(tx: Tx, actor: Actor, input: TechWriteInput, base: Common, me
       fields: ['subject'],
       next: '请有实验室权限的宿主入池。',
     })
-  const fields = techFields(input.fields, null)
+  const fields = cardProse(techFields(input.fields, null))
   assertBoundary(fields)
   const note = str(input.fields, 'note', '来源说明', false, 2000)
   shareable(tx, actor, fields, note)
@@ -256,7 +256,7 @@ function reviseCard(tx: Tx, actor: Actor, input: TechWriteInput, base: Common, m
   const before = revisionsOf(tx, id)
   const head = byOpOf(before).get(card.head)
   if (!head) throw new ServiceError('NOT_FOUND', `储备卡 ${id} 的当前版找不到。`, { next: '请负责人在工作台核对技术池。' })
-  const fields = techFields(input.fields, head.fields)
+  const fields = cardProse(techFields(input.fields, head.fields), head.fields)
   assertBoundary(fields)
   const note = given(input.fields.note) ? str(input.fields, 'note', '来源说明', false, 2000) : head.origin.note
   shareable(tx, actor, fields, note, reason)
@@ -448,11 +448,11 @@ function freshAdoptionId(tx: Reader): string {
 function addVisit(tx: Tx, actor: Actor, input: TechWriteInput, base: Common, meta: Meta): TechWriteOutput {
   const aid = requireString(input.adoptionId, 'adoptionId', '采用编号', 40)
   const adoption = tx.get<TechAdoption>(BUCKETS.techAdoptions, key(aid))
-  if (!adoption) throw new ServiceError('NOT_FOUND', `本机没有采用记录 ${aid}。`, { fields: ['adoptionId'], next: '用 techRead 的 feedback 段核对采用编号，或同步技术池后再试。' })
+  if (!adoption) throw new ServiceError('NOT_FOUND', `本机没有采用记录 ${aid}。`, { fields: ['adoptionId'], next: '用 techRead 的 feedback 段核对本机登记的采用编号。' })
   unused(input, ['id', 'subject', 'baseRev', 'reason', 'cardRev', 'op', 'projectId', 'projectCard', 'resolves', 'evidence'])
-  // 外端的采用指另一端的项目：本机恰好同号的项目与它无关，回访要在写入采用的那一端登记。
+  // 旧版导入的记录与本机同号项目无关。
   if (isRemote(tx, adoption.op))
-    throw new ServiceError('FORBIDDEN', `采用记录 ${aid} 来自另一端，回访要在登记它的那一端写。`, {
+    throw new ServiceError('FORBIDDEN', `采用记录 ${aid} 由旧版从其他设备导入，本机不能追加回访。`, {
       fields: ['adoptionId'],
       next: '本机项目真的用了这张卡，就在项目技术卡上引用后在本机登记采用。',
     })

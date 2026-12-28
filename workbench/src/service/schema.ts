@@ -1,6 +1,8 @@
 // 各类型字段的白名单、校验与归一化。
 // 输入形状不对抛 NEEDS_INPUT；写了不该写的字段抛 FORBIDDEN_FIELD；越权决定抛 NEEDS_OWNER。
 import { ServiceError } from './errors.ts'
+import { isDeepStrictEqual } from 'node:util'
+import { checkSelection, choiceKey } from './selection.ts'
 import { LAB_SUBJECT_ID, TECH_CARD_ID, TECH_OP, isObject } from './ids.ts'
 import type {
   Actor,
@@ -30,7 +32,7 @@ const OWNER_NEXT = '请负责人在工作台确认。确认后回读该记录，
 
 export const WHITELIST: Record<string, readonly string[]> = {
   node: ['title', 'goal', 'done', 'status', 'work', 'arts', 'gap', 'deps', 'dates', 'needsOwnerDecision'],
-  card: ['moduleId', 'nodeId', 'title', 'kind', 'purpose', 'constraint', 'decision', 'decide', 'options', 'cost', 'recheck', 'impl', 'env', 'facts', 'algorithm', 'cases', 'paths', 'labRefs', 'techRefs', 'needsOwnerDecision'],
+  card: ['moduleId', 'nodeId', 'title', 'kind', 'purpose', 'constraint', 'choice', 'decision', 'decide', 'options', 'noAlternativeReason', 'cost', 'recheck', 'impl', 'env', 'facts', 'algorithm', 'cases', 'paths', 'labRefs', 'techRefs', 'needsOwnerDecision'],
   idea: ['text', 'link', 'step', 'status', 'note', 'needsOwnerDecision'],
   report: ['title', 'goal', 'result', 'changes', 'gaps', 'decisionsNeeded', 'refs', 'needsOwnerDecision'],
   result: ['cardId', 'cardRev', 'caseKey', 'outcome', 'env', 'note'],
@@ -238,10 +240,31 @@ export function cardFields(
   const decision = oneOf(src, 'decision', '设计决定', ['adopted', 'candidate'] as const)
   const before = (prev as CardFields | null)?.decision
   if (decision === 'adopted' && before !== 'adopted' && head?.needsOwnerDecision && actor.role !== 'owner') throw ownerOnly('把标为需负责人决定的卡改为已采用')
-  return {
+  const selection = str(src, 'choice', '拟选或已选的具体技术名称', false, MAX.title)
+  const previous = (prev as CardFields | null)?.choice
+  if (selection && prev && (!previous || choiceKey(previous) !== choiceKey(selection))) {
+    const missing = ['decision', 'decide', 'cost', 'recheck', 'cases'].filter(k => raw[k] === undefined)
+    if (!previous) missing.push(...['nodeId', 'kind', 'purpose', 'constraint'].filter(k => raw[k] === undefined))
+    if (raw.options === undefined && !raw.noAlternativeReason) missing.push('options', 'noAlternativeReason')
+    if (missing.length) throw needs(missing, '补录旧卡或更换技术时，请核实并明确提交选型字段，不可只改名称。缺少 ' + missing.join('、') + '。')
+  }
+  if (selection && previous && choiceKey(previous) !== choiceKey(selection)) {
+    // 避免把上一方案的实现、对照和外部依据默认算给新方案。原修订完整保留。
+    for (const key of ['options', 'noAlternativeReason', 'impl', 'env', 'facts', 'algorithm', 'paths', 'labRefs', 'techRefs']) {
+      if (raw[key] === undefined) delete src[key]
+    }
+  }
+  // 老版本可能使用副标题。只补资料时保留原文，修订选型时标题与技术名同步。
+  const editsSelection = ['title', 'kind', 'purpose', 'constraint', 'choice', 'decision', 'decide', 'cost', 'recheck', 'options', 'noAlternativeReason', 'algorithm']
+  if (previous) editsSelection.push('nodeId', 'cases')
+  const validate = !prev || editsSelection.some(key => key in raw && !isDeepStrictEqual(prev[key], raw[key]))
+  if (validate && raw.title === undefined && selection) src.title = selection
+  const fields = {
     moduleId: str(src, 'moduleId', '所属模块', true, MAX.key)!,
     nodeId: str(src, 'nodeId', '关联节点', false, MAX.key),
-    title: str(src, 'title', '技术全名', true, MAX.title)!,
+    title: str(src, 'title', '技术卡标题', false, MAX.title) ?? '',
+    choice: selection ?? undefined,
+    noAlternativeReason: str(src, 'noAlternativeReason', '没有可行替代的客观依据'),
     kind: str(src, 'kind', '技术类别', true, MAX.title)!,
     purpose: str(src, 'purpose', '回答的工程问题', true)!,
     constraint: str(src, 'constraint', '当时的约束', true)!,
@@ -252,7 +275,7 @@ export function cardFields(
     recheck: str(src, 'recheck', '重新评估条件') ?? '',
     impl: str(src, 'impl', '实现状态'),
     env: str(src, 'env', '验证环境'),
-    deploy: 'unknown',
+    deploy: 'unknown' as const,
     facts: factsOf(src),
     algorithm: algorithmOf(src),
     cases: casesOf(src),
@@ -260,6 +283,9 @@ export function cardFields(
     labRefs: labRefsOf(src),
     techRefs: techRefsOf(src),
   }
+  if (validate) checkSelection(fields)
+  if (prev?.nodeId && !fields.nodeId) throw needs(['nodeId'], '技术卡不能取消节点关联，请选择本轮的流程节点。')
+  return fields
 }
 
 function linkOf(src: Record<string, unknown>): IdeaLink | null {

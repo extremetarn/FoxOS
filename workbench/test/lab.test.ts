@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { owner, type Actor } from '../src/auth.ts'
 import { BUCKETS, LAB_SCOPE, type CardFields, type LabWriteOutput } from '../src/service/types.ts'
-import { NOW, card, fixture, proofInput, seed } from './service-fixture.ts'
+import { NOW, card, fixture, proofInput, receiptFields, seed } from './service-fixture.ts'
 import { IDEA, MEASURED, SOURCED, SUBJECT, host, labTools } from './lab-fixture.ts'
 
 test('only the owner poses subjects, and every version of the statement stays readable', (t) => {
@@ -310,26 +310,28 @@ test('a card references a lab subject by exact round and revision', (t) => {
   assert.deepEqual([refs(), linked(f.agent)], [[{ id: 'S-01', round: 1, rev: 1 }], [summary]])
 
   // 修订卡片不给 labRefs 就沿用；给了就换成新的指向。
-  f.write(f.agent, { type: 'card', requestId: 'c2', id: written.id, baseRev: 1, reason: '改标题', fields: { title: '技术卡新标题' } })
+  f.write(f.agent, { type: 'card', requestId: 'c2', id: written.id, baseRev: 1, reason: '补充实现', fields: { impl: '修订与事件在同一事务中写入。' } })
   assert.deepEqual(refs(), [{ id: 'S-01', round: 1, rev: 1 }])
   f.write(f.agent, { type: 'card', requestId: 'c3', id: written.id, baseRev: 2, reason: '指向最新版', fields: { labRefs: [{ id: 'S-01', round: 1, rev: 2 }] } })
   assert.deepEqual([refs(), linked(f.agent)], [[{ id: 'S-01', round: 1, rev: 2 }], [{ ...summary, rev: 2, tier: '文献' }]])
   // 没有引用的卡不带这个字段；实验室的读出结果里也没有卡片。
-  assert.equal(f.read(f.agent, { id: f.write(f.agent, card({ requestId: 'plain', key: 'plain' })).id }).linked?.lab, undefined)
+  const plain = f.write(f.agent, card({ requestId: 'plain', key: 'plain', fields: receiptFields }))
+  assert.equal(f.read(f.agent, { id: plain.id }).linked?.lab, undefined)
   assert.equal(JSON.stringify(labRead(f.agent)).includes(written.id), false)
 
   // 题号、轮次或版本不存在，整张卡写不进去，并且入账。
+  const referenced = (requestId: string, ref: unknown) => card({ requestId, fields: { ...receiptFields, nodeId: s.build.id, labRefs: [ref] } })
   for (const [ref, requestId, details] of [
     [{ id: 'S-09', round: 1 }, 'no-subject', { id: 'S-09' }],
     [{ id: 'S-01', round: 9 }, 'no-round', { id: 'S-01', round: 9, lastRound: 1 }],
     [{ id: 'S-01', round: 1, rev: 9 }, 'no-rev', { id: 'S-01', round: 1, currentRev: 2 }],
   ] as const) {
-    const err = f.fails(f.agent, 'write', card({ requestId, fields: { labRefs: [ref] } }))
+    const err = f.fails(f.agent, 'write', referenced(requestId, ref))
     assert.deepEqual([err.code, err.fields, err.details, err.retryable], ['BAD_REFERENCE', ['labRefs'], details, false])
     assert.equal(f.result(f.agent, requestId).status, 'rejected')
   }
   for (const ref of [{ id: 'P01', round: 1 }, { id: 'S-01' }, { id: 'S-01', round: 0 }, { id: 'S-01', round: 1, rev: 0 }, 'S-01']) {
-    const err = f.fails(f.agent, 'write', card({ requestId: 'shape', fields: { labRefs: [ref] } }))
+    const err = f.fails(f.agent, 'write', referenced('shape', ref))
     assert.deepEqual([err.code, err.fields], ['NEEDS_INPUT', ['labRefs']])
   }
   assert.equal(f.result(f.agent, 'shape').status, 'not_written')
@@ -339,6 +341,6 @@ test('a card references a lab subject by exact round and revision', (t) => {
   assert.equal(linked(narrow)?.length, 1)
   pose({ requestId: 'raise', id: 'S-01', baseRev: 1, reason: '内部讨论', level: '内部' })
   assert.deepEqual([linked(narrow), linked(f.agent)?.[0].title], [[], SUBJECT.title])
-  assert.equal(f.fails(narrow, 'write', card({ requestId: 'n', fields: { labRefs: [{ id: 'S-01', round: 1 }] } })).code, 'FORBIDDEN')
+  assert.equal(f.fails(narrow, 'write', referenced('n', { id: 'S-01', round: 1 })).code, 'FORBIDDEN')
   assert.equal(f.result(narrow, 'n').status, 'not_written')
 })

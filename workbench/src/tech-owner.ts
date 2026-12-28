@@ -1,23 +1,9 @@
-import { randomUUID } from 'node:crypto'
-import { Invalid } from './owner.ts'
 import type { Store, Tx } from './store.ts'
-import { key, isObject, sha256Hex, stableStringify } from './service/ids.ts'
-import { techImport, techExport } from './service/pool-sync.ts'
+import { key } from './service/ids.ts'
+import { classify } from './service/pool-category.ts'
 import { isRemote, lineOf, pauseOf } from './service/pool-core.ts'
-import { BUCKETS } from './service/types.ts'
-import type {
-  TechCard,
-  TechRevision,
-  TechVisit,
-  TechAdoption,
-  TechRecord,
-  TechPack,
-} from './service/types.ts'
+import type { TechCard, TechRevision, TechVisit, TechAdoption, TechRecord } from './service/types.ts'
 
-// Only the authenticated owner may use these routes. Never expose exchange operations on stdio.
-const journal = BUCKETS.exchange
-const tag = 'foxos-pool-v1'
-const maxBytes = 11 * 1024 * 1024
 type Reader = Pick<Tx, 'get' | 'list'>
 // A cache lasts for one SQLite read transaction. Avoid parsing all versions once per card.
 function cached(tx: Reader): Reader {
@@ -48,6 +34,7 @@ function poolIndex(tx: Reader, version: string, picker: boolean) {
         rev: card.rev,
         op: card.head,
         title: card.title,
+        categories: head ? classify(head.fields) : [],
         ...(picker
           ? {
               versions: all
@@ -64,7 +51,7 @@ function poolIndex(tx: Reader, version: string, picker: boolean) {
 }
 function poolCard(tx: Reader, arg: Record<string, unknown>) {
   const card = tx.get<TechCard>('techCards', key(arg.id))
-  if (!card) return { error: '本机找不到这张储备卡，请核对卡号或同步后重试。' }
+  if (!card) return { error: '本机找不到这张储备卡，请核对卡号。' }
   const all = tx.list<TechRevision>('techRevisions').filter((v) => v.id === card.id)
   const branches = all.filter((v) => card.pending.includes(v.op))
   const line = new Set(lineOf(all, card.head).map((v) => v.op))
@@ -86,8 +73,7 @@ function poolCard(tx: Reader, arg: Record<string, unknown>) {
   }))
   const selected = (row: { cardId: string; revOp: string }) =>
     row.cardId === card.id && row.revOp === revision.op
-  // Exchange packs are ordered by operation ID. Insertion order on the receiving device
-  // therefore says nothing about when a visit or validation took place.
+  // Historical rows may have been inserted out of chronological order.
   const newest = (a: { at: string; id: string }, b: { at: string; id: string }) =>
     b.at.localeCompare(a.at) || b.id.localeCompare(a.id)
   const records = tx.list<TechRecord>('techRecords').filter(selected).sort(newest)
@@ -114,71 +100,7 @@ function poolCard(tx: Reader, arg: Record<string, unknown>) {
   }
 }
 
-function operations(pack: TechPack) {
-  return new Set([
-    ...pack.revisions.map((x) => x.op),
-    ...pack.records.map((x) => x.id),
-    ...pack.adoptions.map((x) => x.op),
-    ...pack.visits.map((x) => x.id),
-  ])
-}
-function status(tx: Reader, all: Set<string>) {
-  const confirmed = new Set(tx.get<string[]>(journal, 'confirmed') || [])
-  return { total: all.size, pending: [...all].filter((id) => !confirmed.has(id)).length }
-}
-function serialize(tx: Tx) {
-  let source = tx.get<string>(journal, 'device')
-  if (!source) {
-    source = randomUUID()
-    tx.put(journal, 'device', source)
-  }
-  const data = { tag, source, pool: techExport(tx) }
-  const result = { ...data, digest: sha256Hex(stableStringify(data)) }
-  if (Buffer.byteLength(JSON.stringify(result)) > maxBytes)
-    throw new Invalid('技术池超过 11 MiB，当前手动交换不支持此大小。')
-  return result
-}
-function merge(tx: Tx, pack: unknown) {
-  if (
-    !isObject(pack) ||
-    pack.tag !== tag ||
-    typeof pack.source !== 'string' ||
-    !/^[a-f0-9-]{36}$/.test(pack.source) ||
-    !isObject(pack.pool) ||
-    typeof pack.digest !== 'string' ||
-    Object.keys(pack).length !== 4
-  )
-    throw new Invalid('请选择完整的 FoxOS 技术池交换包。')
-  if (Buffer.byteLength(JSON.stringify(pack)) > maxBytes)
-    throw new Invalid('交换包过大，本机暂支持 11 MiB 以内的文件。')
-  const { digest, ...data } = pack
-  if (sha256Hex(stableStringify(data)) !== digest)
-    throw new Invalid('交换包校验失败，未写入。请重新传输完整文件。')
-  if (pack.source === tx.get(journal, 'device')) throw new Invalid('这是本机生成的文件，请导入对端的交换包。')
-  const before = operations(techExport(tx))
-  const remote = pack.pool as unknown as TechPack
-  techImport(tx, remote)
-  const after = operations(techExport(tx))
-  const confirmed = new Set(tx.get<string[]>(journal, 'confirmed') || [])
-  for (const op of operations(remote)) {
-    if (!after.has(op)) throw new Invalid('未能完整合并交换包，已撤销本次导入。')
-    confirmed.add(op)
-  }
-  if (confirmed.size !== (tx.get<string[]>(journal, 'confirmed') || []).length)
-    tx.put(journal, 'confirmed', [...confirmed])
-  return { added: after.size - before.size, ...status(tx, after) }
-}
 export function techOwner(db: Store, route: string, arg: Record<string, unknown>) {
   if (route === 'poolIndex') return db.read((tx) => poolIndex(cached(tx), db.version(), arg.picker === true))
   if (route === 'poolCard') return db.read((tx) => poolCard(cached(tx), arg))
-  if (route === 'poolStatus') return db.read((tx) => status(tx, operations(techExport(tx))))
-  if (route === 'poolExport') return db.transact(serialize)
-  if (route === 'poolImport') {
-    try {
-      return db.transact((tx) => merge(tx, arg.pack))
-    } catch (e) {
-      if (e instanceof Invalid) throw e
-      throw new Invalid('交换包包含不完整、冲突或不受支持的记录，已撤销本次导入。')
-    }
-  }
 }

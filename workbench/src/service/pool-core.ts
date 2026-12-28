@@ -1,5 +1,5 @@
 // 技术储备池的共用部分：字段校验、可共享文字的检查、版本主线与暂停状态。
-// pool.ts 的工具与 pool-sync.ts 的交换都用这里；这里只认数据，不做工具级的判断。
+// 共用字段校验与本地版本关系。
 import { ServiceError } from './errors.ts'
 import { key } from './ids.ts'
 import { needs } from './input.ts'
@@ -253,13 +253,13 @@ export function lineOf(revs: TechRevision[], head: string): TechRevision[] {
   return line.reverse()
 }
 
-/** 这个操作是不是在交换时从别的端来的。 */
+/** 旧库中的外部记录不能当作本机项目的依据。 */
 export const isRemote = (tx: Reader, op: string) => tx.get<unknown>(BUCKETS.exchange, 'remote:' + op) === true
 
 const byVersion = (a: TechRevision, b: TechRevision) => a.rev - b.rev || a.at.localeCompare(b.at) || a.op.localeCompare(b.op)
 
 /** 重新认定卡头。当前版只沿主线往前走：先走唯一的后继，再走点名收拢了当前版的那一版。
- *  被某一版的 resolves 点过名的版本已经收拢，不再算后继，所以整包导进空库也能走到收拢后的那一版。
+ *  被某一版的 resolves 点过名的版本已经收拢，不再算后继，读取旧库时保留当时的选择。
  *  主线之外的版本要么已被主线上的某一版收拢，要么并存待裁决。 */
 export function settle(tx: Tx, id: string, revs: TechRevision[] = revisionsOf(tx, id)): TechCard {
   const by = byOpOf(revs)

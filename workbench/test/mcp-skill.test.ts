@@ -47,6 +47,12 @@ test('replay the actual Skill examples over stdio, including replays of every re
   }
   const card = await invoke('read', { projectId: 'P01', id: 'DB-01', history: true })
   assert.equal(card.history.length, 2)
+  assert.equal(card.revision.fields.title, 'SQLite')
+  assert.equal(card.revision.fields.nodeId, 'N01')
+  const node = await invoke('read', { projectId: 'P01', id: 'N01' })
+  assert.equal(node.linked.cards.length, 1)
+  assert.equal(node.linked.cards[0].head.id, card.record.id)
+  assert.equal(node.linked.cards[0].fields.choice, 'SQLite')
   assert.equal(card.validation.failed, 1)
   const idea = await invoke('read', { projectId: 'P01', id: 'I-01' })
   assert.equal(idea.revision.fields.link.rev, 1)

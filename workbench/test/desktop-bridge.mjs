@@ -154,7 +154,7 @@ public class FoxBridgeHide {
   assert.deepEqual((await bridge('poolIndex', {})).data.items, [])
   const poolQuery = await mcp.callTool({name:'techSearch', arguments:{query:'去重'}})
   assert.equal(JSON.parse(poolQuery.content[0].text).total, 0)
-  assert.equal((await bridge('poolStatus', {})).data.pending, 0)
+  assert.equal((await bridge('poolStatus', {})).status, 404)
   assert.deepEqual([seen.status, seen.data.revision.fields.text, seen.data.revision.actor.id], [200, '窗口上传的附件在 MCP 这边也能引用吗？', grant.host.id])
 
   // 关闭窗口：存储进程随之退出，数据留在盘上。

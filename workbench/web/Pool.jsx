@@ -1,24 +1,22 @@
+import { cardProse } from '../src/service/card-prose.mjs'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
   ArrowSquareOut,
-  ArrowsLeftRight,
   Books,
   Check,
   ClockCounterClockwise,
-  DownloadSimple,
   Flask,
   MagnifyingGlass,
   PencilSimple,
   Plus,
   SlidersHorizontal,
-  UploadSimple,
   X,
 } from '@phosphor-icons/react'
 import { WindowControls } from './App.jsx'
 import { openLab } from './Laboratory.jsx'
-import { api, saveFile, send } from './client.mjs'
+import { api, send } from './client.mjs'
 import './pool.css'
 
 let returnTo = ''
@@ -498,7 +496,8 @@ function Sheet({ names, fields }) {
 }
 function Details({ data, section, edit }) {
   const { card, revision, versions, branches, records, adoptions, basis, paused, localOrigin } = data
-  const { id, rev, fields: f } = revision
+  const { id, rev } = revision
+  const f = cardProse(revision.fields)
   const tab = Object.hasOwn(sections, section) ? section : 'overview'
   const current = card.head === revision.op
   return (
@@ -691,7 +690,7 @@ function Details({ data, section, edit }) {
                 并存 · {b.fields.title} · {b.op}
               </summary>
               <p>{b.reason}</p>
-              <Sheet names={cardKeys} fields={b.fields} />
+              <Sheet names={cardKeys} fields={cardProse(b.fields)} />
             </details>
           ))}
           <h3>修订历史</h3>
@@ -748,20 +747,49 @@ function Empty({ create }) {
     </section>
   )
 }
+function CategoryTags({ names = [], active }) {
+  const visible = names.includes(active)
+    ? [active, ...names.filter((name) => name !== active).slice(0, 2)]
+    : names.slice(0, 3)
+  return (
+    <span className="poolTags" title={names.join('、')}>
+      {visible.map((name) => (
+        <span key={name} className={active === name ? 'poolTagActive' : ''}>
+          {name}
+        </span>
+      ))}
+      {names.length > visible.length && <span>+{names.length - visible.length}</span>}
+    </span>
+  )
+}
+
 function Finder({ items, select, selected, tick }) {
   const [filter, change] = useState('all')
+  const [category, setCategory] = useState('')
   const [q, search] = useState('')
   const [criteria, apply] = useState({})
   const [cursors, turn] = useState([])
   const [advanced, toggle] = useState(false)
+  const counts = new Map()
+  for (const item of items)
+    for (const name of item.categories || []) counts.set(name, (counts.get(name) || 0) + 1)
+  // A revision may remove the last card in the selected category.
+  if (category && !counts.has(category)) counts.set(category, 0)
   const result = useLoad(
     q ? 'techSearch' : null,
-    { query: q, includePaused: true, limit: 10, ...criteria, cursor: cursors.at(-1) },
+    {
+      query: q,
+      category: category || undefined,
+      includePaused: true,
+      limit: 10,
+      ...criteria,
+      cursor: cursors.at(-1),
+    },
     tick,
   )
   const page = q
     ? result.data?.items.map((x) => ({ ...items.find((i) => i.id === x.id), ...x })) || []
-    : items
+    : items.filter((x) => !category || x.categories?.includes(category))
   const list =
     filter === 'pending'
       ? page.flatMap((x) => (x.followups || []).map((r) => ({ ...x, ...r, feedback: true })))
@@ -769,18 +797,33 @@ function Finder({ items, select, selected, tick }) {
   return (
     <aside className="poolFinder">
       <div className="labFilters">
-        <div className="poolRow">
+        <div className="poolRow poolFinderTitle">
           <h2>储备卡</h2>
-          <small>{q ? result.data?.total || 0 : items.length}</small>
-          <span className="poolSpace" />
-          <button
-            className="icon"
-            aria-label="检索条件"
-            aria-pressed={advanced}
-            onClick={() => toggle(!advanced)}
-          >
-            <SlidersHorizontal />
-          </button>
+          {q && (
+            <small aria-live="polite" title="检索命中数">
+              {result.data?.total ?? '…'}
+            </small>
+          )}
+          {!!items.length && (
+            <select
+              aria-label="技术分类"
+              title="各分类显示本机卡数，一张卡可属于多个分类"
+              value={category}
+              onChange={(e) => {
+                setCategory(e.target.value)
+                turn([])
+              }}
+            >
+              <option value="">全部分类 · {items.length}</option>
+              {[...counts]
+                .sort(([a], [b]) => a.localeCompare(b, 'zh-CN'))
+                .map(([name, count]) => (
+                  <option key={name} value={name}>
+                    {name} · {count}
+                  </option>
+                ))}
+            </select>
+          )}
         </div>
         <form
           onSubmit={(e) => {
@@ -805,7 +848,7 @@ function Finder({ items, select, selected, tick }) {
               type="search"
               name="query"
               aria-label="检索储备卡"
-              placeholder="输入问题或关键词，回车检索"
+              placeholder="输入关键词，回车检索"
               onChange={(e) => {
                 if (!e.target.value) {
                   search('')
@@ -813,6 +856,15 @@ function Finder({ items, select, selected, tick }) {
                 }
               }}
             />
+            <button
+              type="button"
+              className="icon"
+              aria-label="检索条件"
+              aria-expanded={advanced}
+              onClick={() => toggle(!advanced)}
+            >
+              <SlidersHorizontal />
+            </button>
           </div>
           <div hidden={!advanced} className="poolAdvanced">
             <input name="env" placeholder="运行环境" aria-label="运行环境" />
@@ -840,6 +892,7 @@ function Finder({ items, select, selected, tick }) {
               {x.id} · 第 {x.rev} 版 {x.paused ? ' · 暂停推荐' : x.waiting ? ' · 待回访 ' + x.waiting : ''}
             </small>
             <strong>{x.title}</strong>
+            <CategoryTags names={x.categories} active={category} />
             {x.why && <span>{x.why}</span>}
             {x.evidence && <span>{x.evidence} · {x.checkedAt ? stamp(x.checkedAt)+' 复核' : '暂无后续复核'}</span>}
             {x.limit && <span>限制 · {x.limit}</span>}
@@ -865,69 +918,9 @@ function Finder({ items, select, selected, tick }) {
   )
 }
 
-function Exchange({ close, refresh, tick }) {
-  const { data, error } = useLoad('poolStatus', {}, tick)
-  const [busy, set] = useState(false)
-  const [message, notify] = useState('')
-  const transfer = async (file) => {
-    set(true)
-    notify('')
-    try {
-      if (file) {
-        if (file.size > 11 * 1024 * 1024) throw Error('交换包过大，本机暂支持 11 MiB 以内的文件。')
-        const pack = JSON.parse(await file.text())
-        const result = await api('poolImport', { pack })
-        notify('合并完成，新增 ' + result.added + ' 项操作，待对端确认 ' + result.pending + ' 项。')
-        refresh()
-      } else {
-        const result = await api('poolExport')
-        saveFile(JSON.stringify(result), 'FoxOS-Pool-' + result.digest.slice(0, 10) + '.json')
-        notify('已生成交换包。对端导入后，请带回那一端的新交换包以确认接收。')
-      }
-    } catch (e) {
-      notify(e instanceof SyntaxError ? '无法识别交换包，请检查文件是否完整。' : e.message)
-    } finally {
-      set(false)
-    }
-  }
-  return (
-    <Dialog title="交换技术储备池" close={close} busy={busy}>
-      <p>通过本地 JSON 文件手动导入和导出，应用不会自动联网。</p>
-      <p className="poolNotice">
-        只与可信设备交换。文件包含可共享的储备卡、版本、验证记录与实践反馈。原项目、命题正文、附件原件和授权凭据留在本机。
-      </p>
-      <p>{error || (data && '共 ' + data.total + ' 项操作 · 待对端确认 ' + data.pending + ' 项')}</p>
-      <p>先从一端导出，在另一端合并，再从另一端导出并带回。并存修订会保留，需手动比较后处理。</p>
-      <p role="status">{message}</p>
-      <div className="actions">
-        <button className="outline" disabled={busy} onClick={() => transfer()}>
-          <DownloadSimple />
-          导出交换包
-        </button>
-        <label className="dark poolUpload">
-          <UploadSimple />
-          合并交换包
-          <input
-            type="file"
-            aria-label="合并交换包"
-            accept=".json"
-            disabled={busy}
-            onChange={(e) => {
-              const f = e.target.files[0]
-              e.target.value = ''
-              if (f) transfer(f)
-            }}
-          />
-        </label>
-      </div>
-    </Dialog>
-  )
-}
-
 export function Pool({ route }) {
   const [tick, update] = useState(0)
   const [entry, edit] = useState(null)
-  const [exchange, show] = useState(false)
   const [notice, notify] = useState('')
   const refresh = () => update((x) => x + 1)
   const index = useLoad('poolIndex', {}, tick)
@@ -942,7 +935,7 @@ export function Pool({ route }) {
   useEffect(() => {
     let live = true
     const poll = async () => {
-      if (!index.data || document.hidden || entry || creating || exchange) return
+      if (!index.data || document.hidden || entry || creating) return
       const v = await api('version').catch(() => null)
       if (live && v && v !== index.data.version) refresh()
     }
@@ -953,7 +946,7 @@ export function Pool({ route }) {
       clearInterval(timer)
       window.removeEventListener('focus', poll)
     }
-  }, [index.data, entry, creating, exchange])
+  }, [index.data, entry, creating])
   useEffect(() => {
     if (!notice) return
     const timeout = setTimeout(() => notify(''), 4000)
@@ -999,10 +992,6 @@ export function Pool({ route }) {
           <Books weight="fill" />
           技术储备池
         </div>
-        <button className="poolSync" aria-label="交换技术储备池" onClick={() => show(true)}>
-          <ArrowsLeftRight />
-          <span>手动交换</span>
-        </button>
         <button className="primary" aria-label="收录技术" onClick={create}>
           <Plus />
           <span>收录技术</span>
@@ -1047,7 +1036,6 @@ export function Pool({ route }) {
           saved={saved}
         />
       )}
-      {exchange && <Exchange refresh={refresh} tick={tick} close={() => show(false)} />}
       {notice && (
         <div className="poolToast" role="status">
           {notice}

@@ -231,8 +231,16 @@ try {
   await visible('验证矩阵')
   await click('新增记录')
   await page.locator('dialog button').filter({ hasText: '登记技术卡' }).click()
+  await click('先登记流程节点')
+  await fill('name', '事件接入')
+  await fill('goal', '合并重复事件')
+  await fill('done', '按首次出现顺序输出')
+  await click('保存到本机')
+  await click('添加技术卡')
   for (const [name, val] of Object.entries({
-    name: '事件去重',
+    choice: '哈希集合判重',
+    kind: '数据结构',
+    options: '排序去重 | 需要额外恢复原顺序',
     module: '事件',
     prefix: 'EV',
     purpose: '测试引用',

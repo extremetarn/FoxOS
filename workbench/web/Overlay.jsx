@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { X, Plus, ArrowUpRight, LockSimple } from '@phosphor-icons/react'
 import { useApp, Status, LinkRow, WindowControls } from './App.jsx'
 import { title, status } from './model.mjs'
-import { api, save, installExample, exportProject, download } from './client.mjs'
+import { MAX_CHOICE_LENGTH } from '../src/service/selection.ts'
+import { api, save, installExample, exportProject, download, choiceKey } from './client.mjs'
 import { LabRefPicker } from './Laboratory.jsx'
 import { PoolRefPicker } from './Pool.jsx'
 
@@ -12,6 +13,7 @@ const labels = {
   round: '新建轮次',
   node: '登记节点',
   card: '登记技术卡',
+  supplement: '补充资料',
   idea: '记个想法',
   answer: '追加回应',
   report: '阶段报告',
@@ -32,6 +34,9 @@ export function Overlay() {
     [busy, lock] = useState(false),
     [query, search] = useState('')
   const { type: t } = m
+  const legacyExample = data.projects.find((item) =>
+    ['foxos-local-demo-v1-project', 'foxos-local-demo-v2-project'].includes(item.key),
+  )
   const run = async (task) => {
     if (busy) return
     lock(true)
@@ -64,7 +69,7 @@ export function Overlay() {
         <div className="dialogtitle">
           <h2>
             {m.name || labels[t]}
-            {m.record && t !== 'answer' ? ' · 追加修订' : ''}
+            {m.record && !['answer', 'supplement'].includes(t) ? ' · 追加修订' : ''}
           </h2>
           <button className="icon" aria-label="关闭" disabled={busy} onClick={() => pop(null)}>
             <X />
@@ -212,24 +217,26 @@ export function Overlay() {
           <>
             <p>从一次导航调整开始，查看技术档案、想法和阶段报告如何关联。</p>
             <p className="summary">
-              将在本机建立独立的「FoxOS · 规划回放」项目。不会导入私人讨论，也不会把规划中的测试标为已通过。
+              {legacyExample
+                ? '本机已有旧版规划回放，可直接查看原记录。'
+                : '将在本机建立或打开独立的「FoxOS · 规划回放」项目。示例不含私人讨论和模拟验证结果。'}
             </p>
             <button
               className="primary"
               disabled={busy}
               onClick={() =>
                 run(async () => {
-                  const key = await installExample()
+                  const key = legacyExample?.id || (await installExample())
                   await refresh(key)
                   go('home', '', '', '', key, '')
                 })
               }
             >
-              建立回放项目
+              {legacyExample ? '打开已有回放项目' : '建立回放项目'}
             </button>
           </>
         )}
-        {[...options, 'test', 'answer'].includes(t) && <Editor key={t} busy={busy} run={run} />}
+        {[...options, 'test', 'answer', 'supplement'].includes(t) && <Editor key={t} busy={busy} run={run} />}
         {err && (
           <p className="problem" role="alert">
             {err}
@@ -414,12 +421,25 @@ function Settings({ run }) {
 }
 
 function Editor({ run, busy }) {
-  const { modal: m, p, go, refresh, notify } = useApp()
+  const { modal: m, p, go, refresh, notify, pop } = useApp()
   const { type: t, record: x } = m
   const id = useRef(crypto.randomUUID())
   const [moduleName, changeModule] = useState(x?.mod || '')
   const [timeMode, changeTime] = useState('now')
   const [category, choose] = useState(x?.category || '技术')
+  const [noAlternative, setNoAlternative] = useState(!!x?.raw.noAlternativeReason)
+  const [choice, setChoice] = useState(x?.raw.choice || '')
+  const changing = !!x?.raw.choice && choiceKey(choice) !== choiceKey(x.raw.choice)
+  const basis = changing ? undefined : x
+  if (t === 'card' && !p.nodes.length)
+    return (
+      <>
+        <p>本轮还没有流程节点。先登记节点，再从节点下方添加技术卡。旧卡可通过“修订选型”关联节点，补充资料可直接在卡片详情办理。</p>
+        <button className="primary" onClick={() => pop({ type: 'node' })}>
+          先登记流程节点
+        </button>
+      </>
+    )
   async function submit(e) {
     e.preventDefault()
     const f = new FormData(e.currentTarget)
@@ -443,7 +463,127 @@ function Editor({ run, busy }) {
             关联 {m.link.code} {m.revision && 'r' + m.revision} · {title(m.link)}
           </div>
         )}
-        {['project', 'node', 'round', 'card', 'report'].includes(t) && (
+        {t === 'card' && (
+          <>
+            <p className="summary">一张卡记录一个流程节点中的一次技术选型。同一节点有多项选择时，请分别建卡。</p>
+            <label>
+              本轮流程节点
+              <select name="node" required defaultValue={x?.node || m.node?.id || ''}>
+                <option value="">请选择流程节点</option>
+                {p.nodes.map((n) => (
+                  <option key={n.id} value={n.id}>{n.id} · {n.t}</option>
+                ))}
+              </select>
+            </label>
+            <div className="formPair">
+              <label>
+                技术名称（卡片标题）
+                <input
+                  name="choice"
+                  required
+                  maxLength={MAX_CHOICE_LENGTH}
+                  value={choice}
+                  onChange={(e) => setChoice(e.target.value)}
+                  placeholder="例如，SQLite"
+                />
+              </label>
+              <label>
+                选型决定
+                <select key={changing} name="decision" defaultValue={basis?.dec || 'candidate'}>
+                  <option value="candidate">候选</option>
+                  <option value="adopted">已采用</option>
+                </select>
+              </label>
+            </div>
+            <div className="formPair">
+              <label>
+                记录类型
+                <select name="category" value={category} onChange={(e) => choose(e.target.value)}>
+                  <option>技术</option>
+                  <option>算法</option>
+                </select>
+              </label>
+              <label>
+                具体类别
+                <input
+                  key={category}
+                  name="kind"
+                  required
+                  list="cardKinds"
+                  placeholder="例如，关系型数据库"
+                  defaultValue={x?.category === category ? x.kind : category === '算法' ? '算法' : ''}
+                />
+                <datalist id="cardKinds">
+                  {(category === '算法'
+                    ? ['算法', '图算法', '排序算法', '去重算法']
+                    : ['关系型数据库', '通信协议', '数据结构', '前端框架', '状态管理', '浏览器 API']
+                  ).map((kind) => <option key={kind} value={kind} />)}
+                </datalist>
+              </label>
+            </div>
+            {changing && (
+              <p className="caption">更换技术后请重新填写选型依据和验证场景。旧版的引用和证据保留在原版本。</p>
+            )}
+            {x && !x.raw.choice && <p className="caption">旧版记录「{x.title}」。修订选型时请核实具体技术名称。</p>}
+            <label>
+              节点中要解决的具体问题
+              <input name="purpose" required defaultValue={x?.raw.purpose} />
+            </label>
+            <label>
+              当时的约束
+              <input name="constraint" required defaultValue={x?.raw.constraint} />
+            </label>
+            <div key={changing}>
+              <label>
+                选型依据（为何适合这个节点）
+                <textarea name="body" required defaultValue={basis?.raw.decide} />
+              </label>
+              <label>
+                如何比较备选方案
+                <select
+                  name="alternatives"
+                  value={noAlternative ? 'none' : 'compare'}
+                  onChange={(e) => setNoAlternative(e.target.value === 'none')}
+                >
+                  <option value="compare">列出其他方案与代价</option>
+                  <option value="none">没有其他可行方案，说明原因</option>
+                </select>
+              </label>
+              <label hidden={noAlternative}>
+                备选方案与代价（每行一项，用 | 分隔）
+                <textarea
+                  name="options"
+                  disabled={noAlternative}
+                  required={!noAlternative}
+                  placeholder="PostgreSQL | 需要单独安装和维护服务"
+                  defaultValue={basis?.raw.options?.map((o) => o.name + ' | ' + o.cost).join('\n')}
+                />
+              </label>
+              <label hidden={!noAlternative}>
+                为什么没有其他可行方案
+                <textarea
+                  name="noAlternativeReason"
+                  disabled={!noAlternative}
+                  required={noAlternative}
+                  defaultValue={basis?.raw.noAlternativeReason}
+                />
+              </label>
+              <label>
+                采用该方案的代价
+                <input name="cost" required defaultValue={basis?.raw.cost} />
+              </label>
+              <label>
+                重新评估条件
+                <input name="recheck" required defaultValue={basis?.raw.recheck} />
+              </label>
+              <label>
+                应测场景（每行一项）
+                <textarea name="cases" required defaultValue={basis?.cases.map((a) => a[0]).join('\n')} />
+              </label>
+            </div>
+          </>
+        )}
+        {['project', 'node', 'round', 'report'].includes(t) && (
           <label>
             名称
             <input name="name" required maxLength={100} defaultValue={x?.title || x?.t} />
@@ -558,23 +698,10 @@ function Editor({ run, busy }) {
           </div>
         )}
         {t === 'card' && (
-          <label>
-            所属节点
-            <select name="node" defaultValue={x?.node || m.node?.id || ''}>
-              <option value="">整个项目</option>
-              {p.nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.t}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {t === 'card' && (
           <>
             <div className="formPair">
               <label>
-                模块
+                归档模块
                 <input
                   name="module"
                   required
@@ -591,91 +718,45 @@ function Editor({ run, busy }) {
                   ))}
                 </datalist>
               </label>
+              {!p.modules.some((a) => a.title === moduleName.trim()) && (
+                <label>
+                  新模块编号前缀
+                  <input required name="prefix" placeholder="例如 DB" pattern="[a-zA-Z]{2,6}" />
+                </label>
+              )}
+            </div>
+            <div key={changing}>
+              <LabRefPicker existing={basis?.raw.labRefs} />
+              <PoolRefPicker existing={basis?.raw.techRefs} />
+              {category === '算法' && (
+                <>
+                  <label>
+                    输入与输出
+                    <input name="io" required defaultValue={basis?.raw.algorithm?.io} />
+                  </label>
+                  <label>
+                    算法步骤（每行一步）
+                    <textarea name="steps" required defaultValue={basis?.raw.algorithm?.steps?.join('\n')} />
+                  </label>
+                  <label>
+                    可复算示例
+                    <input name="example" required defaultValue={basis?.raw.algorithm?.example} />
+                  </label>
+                  <label>
+                    时间与空间复杂度
+                    <input name="complexity" required defaultValue={basis?.raw.algorithm?.complexity} />
+                  </label>
+                  <label>
+                    边界与反例
+                    <input name="edge" required defaultValue={basis?.raw.algorithm?.edge} />
+                  </label>
+                </>
+              )}
               <label>
-                类别
-                <select
-                  name="category"
-                  value={category}
-                  onChange={(e) => choose(e.target.value)}
-                  disabled={!!x}
-                >
-                  {['技术', '算法'].map((c) => (
-                    <option key={c}>{c}</option>
-                  ))}
-                </select>
+                关联文件或目录（每行一项）
+                <textarea name="paths" defaultValue={basis?.raw.paths?.join('\n')} />
               </label>
             </div>
-            {!p.modules.some((a) => a.title === moduleName.trim()) && (
-              <label>
-                新模块编号前缀
-                <input required name="prefix" placeholder="例如 DB" pattern="[a-zA-Z]{2,6}" />
-              </label>
-            )}
-            <label>
-              用途
-              <input name="purpose" required defaultValue={x?.raw.purpose} />
-            </label>
-            <label>
-              候选方案与代价（每行一组，用 | 分隔）
-              <textarea
-                name="options"
-                placeholder="方案名称 | 成本与限制"
-                defaultValue={x?.raw.options?.map((o) => o.name + ' | ' + o.cost).join('\n')}
-              />
-            </label>
-            <label>
-              当时的约束
-              <input name="constraint" required defaultValue={x?.raw.constraint} />
-            </label>
-            <label>
-              维护成本
-              <input name="cost" required defaultValue={x?.raw.cost} />
-            </label>
-            <LabRefPicker existing={x?.raw.labRefs} />
-            <PoolRefPicker existing={x?.raw.techRefs} />
-            <label>
-              重新评估条件
-              <input name="recheck" required defaultValue={x?.raw.recheck} />
-            </label>
-            {category === '算法' && (
-              <>
-                <label>
-                  输入与输出
-                  <input name="io" required defaultValue={x?.raw.algorithm?.io} />
-                </label>
-                <label>
-                  算法步骤（每行一步）
-                  <textarea name="steps" required defaultValue={x?.raw.algorithm?.steps?.join('\n')} />
-                </label>
-                <label>
-                  可复算示例
-                  <input name="example" required defaultValue={x?.raw.algorithm?.example} />
-                </label>
-                <label>
-                  时间与空间复杂度
-                  <input name="complexity" required defaultValue={x?.raw.algorithm?.complexity} />
-                </label>
-                <label>
-                  边界与反例
-                  <input name="edge" required defaultValue={x?.raw.algorithm?.edge} />
-                </label>
-              </>
-            )}
-            <label>
-              关联文件或目录（每行一项）
-              <textarea name="paths" defaultValue={x?.raw.paths?.join('\n')} />
-            </label>
-            <label>
-              选型决定
-              <select name="decision" defaultValue={x?.dec || 'candidate'}>
-                <option value="candidate">候选</option>
-                <option value="adopted">已采用</option>
-              </select>
-            </label>
-            <label>
-              应测场景（每行一项）
-              <textarea name="cases" defaultValue={x?.cases.map((a) => a[0]).join('\n')} />
-            </label>
           </>
         )}
         {t === 'test' && (
@@ -698,27 +779,30 @@ function Editor({ run, busy }) {
             </label>
           </>
         )}
-        {['card', 'idea', 'report', 'answer', 'test'].includes(t) && (
+        {t === 'supplement' && (
           <>
+            <p className="summary">旧版记录「{x.title}」。补充资料会保留原有选型、关联和证据。</p>
             <label>
-              {
-                {
-                  card: category === '算法' ? '算法步骤、复杂度、适用条件与边界' : '选型依据、候选方案与代价',
-                  idea: '问题或想法',
-                  answer: '回应内容',
-                  report: '实际结果',
-                  test: '实测说明',
-                }[t]
-              }
-              <textarea name="body" required defaultValue={x?.body || m.txt || ''} />
+              补充实现情况
+              <textarea name="impl" placeholder="可只上传证据或调整资料级别" />
             </label>
+          </>
+        )}
+        {['card', 'supplement', 'idea', 'report', 'answer', 'test'].includes(t) && (
+          <>
+            {!['card', 'supplement'].includes(t) && (
+              <label>
+                {{ idea: '问题或想法', answer: '回应内容', report: '实际结果', test: '实测说明' }[t]}
+                <textarea name="body" required defaultValue={x?.body || m.txt || ''} />
+              </label>
+            )}
             {x && t !== 'answer' && (
               <label>
                 变更原因
                 <input name="reason" required />
               </label>
             )}
-            {['card', 'report', 'test'].includes(t) && (
+            {['card', 'supplement', 'report', 'test'].includes(t) && (
               <label>
                 证据附件（最大 8 MiB）
                 <input type="file" name="file" />
@@ -726,7 +810,7 @@ function Editor({ run, busy }) {
             )}
           </>
         )}
-        {!['project', 'round'].includes(t) && (
+        {!['project', 'round', 'supplement'].includes(t) && (
           <div className="formPair">
             <label>
               发生时间

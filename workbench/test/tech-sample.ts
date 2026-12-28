@@ -98,16 +98,28 @@ export function project(db: Store) {
     title: '批处理',
     code: 'JOB',
   })
+  const { id: nodeId } = call(db, owner, 'register', {
+    projectId,
+    roundId,
+    type: 'node',
+    requestId: 'dedup-node',
+    key: 'dedup',
+    title: '合并批内重复任务',
+    done: '按标识首次出现的顺序输出，重复标识只保留一项。',
+  })
   const card = {
-    title: '事件归并',
-    kind: '数据处理',
+    title: 'ECMAScript Set',
+    kind: '集合数据结构',
     moduleId,
-    purpose: '合并任务',
-    constraint: '单机运行',
+    nodeId,
+    choice: 'ECMAScript Set',
+    purpose: '合并同批任务时如何保留标识首次出现的顺序？',
+    constraint: '单进程处理有限批次，输入为已规范化的字符串标识。',
     decision: 'adopted',
-    decide: '按出现顺序保留首条',
-    cost: '保存集合',
-    recheck: '数据量增加后',
+    decide: 'Set 按插入顺序迭代，重复插入不会改变首次出现的位置。',
+    options: [{ name: 'indexOf 线性查找', cost: '全不相同时比较次数随输入规模呈平方增长。' }],
+    cost: '保存集合需要 O(k) 的额外空间，k 为不同标识数。',
+    recheck: '单批标识数接近内存上限，或需要跨进程去重时复核。',
     cases: [{ key: 'qa', name: '次序保持' }],
   }
   return { projectId, roundId, card }

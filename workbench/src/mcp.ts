@@ -1,3 +1,4 @@
+import { categories } from './service/pool-category.ts'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
@@ -12,13 +13,14 @@ import { authenticate } from './auth.ts'
 import { Store, MAX_BLOB } from './store.ts'
 import { call, canUseTool } from './service.ts'
 import { ServiceError } from './service/errors.ts'
+import { MAX_CHOICE_LENGTH } from './service/selection.ts'
 import type { ToolName } from './service/types.ts'
 
 // The transport owns stdout. Neither requests, file contents nor credentials go to logs.
 const token = process.env.FOXOS_TOKEN ?? ''
 delete process.env.FOXOS_TOKEN
 const db = new Store()
-const server = new Server({ name: 'foxos', version: '0.1.0' }, { capabilities: { tools: {} } })
+const server = new Server({ name: 'foxos', version: '0.2.0' }, { capabilities: { tools: {} } })
 const registry = new Map<string, { name: ToolName; tool: Tool; schema: z.ZodTypeAny }>()
 const id = z.string().min(1).max(128)
 const rev = z.number().int().positive()
@@ -38,7 +40,7 @@ const subjectId = z.string().regex(/^S-\d{2,}$/)
 const labRef = z.object({ id: subjectId, round: rev, rev: rev.optional() }).strict()
 const fields = z
   .object({
-    title: str,
+    title: str.describe('技术卡省略此项，标题只取 choice，技术特性写入 decide。'),
     goal: str,
     done: str,
     status: str,
@@ -47,16 +49,18 @@ const fields = z
     gap: str.nullable(),
     deps: z.array(id),
     dates: str.nullable(),
-    moduleId: id,
-    nodeId: id.nullable(),
-    kind: str,
-    purpose: str,
-    constraint: str,
-    decision: z.enum(['candidate', 'adopted']),
-    decide: str,
-    options: z.array(z.object({ name: str, cost: str }).strict()),
-    cost: str,
-    recheck: str,
+    moduleId: id.describe('技术卡的归档模块，仅用于分类与编号。'),
+    nodeId: id.describe('新卡必填。先读本轮流程节点及其关联卡，每个节点可有多项独立选型。'),
+    choice: str.max(MAX_CHOICE_LENGTH).describe('唯一拟选或已选的技术、协议、算法或方法名。独立的选择分卡，同节点同名同问题修订原卡。换技术时重填 decision、decide、cost、recheck、cases 与对照，原实现和引用不自动沿用。'),
+    kind: str.describe('具体技术类别，例如关系数据库、传输协议、图算法。不可笼统写技术、架构决策或其他。'),
+    purpose: str.describe('在该节点需要解决的一个具体技术问题。'),
+    constraint: str.describe('影响这次取舍的硬性条件，例如版本、资源、延迟上限。不要复制节点目标。'),
+    decision: z.enum(['candidate', 'adopted']).describe('规划中的方案用 candidate，实际采用后才用 adopted。'),
+    decide: str.describe('说明为何在上述约束下选择 choice，比较备选方案。实现经过写 impl。'),
+    options: z.array(z.object({ name: str, cost: str }).strict()).describe('同一问题的其他可行方案与各自未选原因。无替代时传 [] 并填 noAlternativeReason。'),
+    noAlternativeReason: str.nullable().describe('仅在没有其他可行方案时说明客观限制及依据。有备选时省略，修订可用 null 清空。'),
+    cost: str.describe('选择此方案付出的代价或限制。'),
+    recheck: str.describe('需要重新选型的具体触发条件。'),
     impl: str.nullable(),
     env: str.nullable(),
     facts: z.array(z.object({ kind: z.enum(['fact', 'guess', 'advice']), text: str }).strict()),
@@ -64,7 +68,7 @@ const fields = z
       .object({ io: str, steps: z.array(str), example: str, complexity: str, edge: str })
       .strict()
       .nullable(),
-    cases: z.array(z.object({ key: id, name: str }).strict()),
+    cases: z.array(z.object({ key: id, name: str }).strict()).describe('至少一个可验证该选型的场景，实测结果另用 result 记录。'),
     paths: z.array(str),
     text: str,
     link: ref.extend({ type: z.enum(['project', 'node', 'card', 'report']) }).nullable(),
@@ -194,7 +198,7 @@ expose('register', '登记项目、轮次、模块或流程节点。模块需要
 })
 expose(
   'read',
-  '按范围列清单，或提供 id、rev、history 查看指定修订、验证与原始关联。',
+  '按范围列清单，或提供 id、rev、history 查看指定修订与验证。选型前先按 type=node、roundId 列节点，再按节点 id 查 linked.cards 里的当前选型。回查历史卡时按 revision.fields.nodeId 确认当时的关联。',
   {
     projectId,
     id: id.optional(),
@@ -222,7 +226,7 @@ expose('attach', '仅登记获准证据。实验室用 lab:true 且不传 projec
 })
 expose(
   'write',
-  '在本机新增记录或追加修订。修订须提供 id、baseRev、reason；验证结果引用 cardId、cardRev、caseKey。禁止改写历史和手填汇总。',
+  '技术卡只记一个流程节点上的一次选型。先 read 节点。choice 填具体技术名，自动生成标题。新卡 fields 还须有 nodeId、moduleId、kind、purpose、constraint、decision、decide、cost、recheck、cases 及 options 或 noAlternativeReason。能独立更换的选择分卡，范围与进展写 node，验收总结写 report。修订须带 id、baseRev、reason。验证结果引用 cardId、cardRev、caseKey，不手填汇总。',
   {
     requestId,
     projectId,
@@ -254,9 +258,10 @@ expose(
 const text = z.string().min(1).max(20000)
 expose(
   'techSearch',
-  '按问题检索本机技术储备池。只给简要命中理由、限制和待核实项。默认 3 条，最多 10 条。仅按需翻页。',
+  '按问题或分类检索本机技术储备池。至少提供 query 或 category，组合时取交集。category 传「全部」查看分类计数。默认 3 条，最多 10 条。',
   {
-    query: text.max(200),
+    query: z.string().max(200).optional(),
+    category: z.enum(['全部', ...categories]).optional().describe('按技术领域或问题类型过滤，未分类也可查'),
     env: text.max(500).optional(),
     constraints: z.array(text.max(200)).max(20).optional(),
     goals: z.array(text.max(200)).max(20).optional(),

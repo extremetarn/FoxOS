@@ -4,7 +4,6 @@ import { owner } from '../src/auth.ts'
 import { call, ServiceError } from '../src/service.ts'
 import { routes } from '../src/routes.ts'
 import { key } from '../src/service/ids.ts'
-import { techImport } from '../src/service/pool-sync.ts'
 import type { Actor, CardFields, LabReadOutput, TechAdoption, TechRecord, TechRevision, TechVisit, TechWriteInput, WriteOutput } from '../src/service/types.ts'
 import { BUCKETS } from '../src/service/types.ts'
 import { NOW, PROOF, proofInput } from './service-fixture.ts'
@@ -487,19 +486,25 @@ test('pool adoption: with two referencing cards nothing is guessed; a named card
   const single = p.tech(p.agent, attempt())
   assert.equal(adoption(p, single.id)!.project.cardId, one.id)
 
-  const two = p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId, roundId, fields: { ...card, title: '另一张', techRefs: [{ id: out.id, rev: 1 }] } })
+  const two = p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId, roundId, fields: {
+    ...card,
+    purpose: '如何按出现次序收集同批任务中发生重复的标识？',
+    decide: '将第二次出现的标识写入 Set，后续重复不会改变告警顺序。',
+    cases: [{ key: 'alerts', name: '多次重复的标识只告警一次，按首次重复次序输出' }],
+    techRefs: [{ id: out.id, rev: 1 }],
+  } })
   const guess = p.fails(p.agent, attempt())
   assert.equal(guess.code, 'NEEDS_INPUT')
   assert.deepEqual(guess.fields, ['projectCard'])
   assert.deepEqual(guess.details?.candidates, [
     { id: one.id, rev: 1, title: card.title },
-    { id: two.id, rev: 1, title: '另一张' },
+    { id: two.id, rev: 1, title: card.title },
   ])
   const second = p.tech(p.agent, attempt({ projectCard: { id: two.id, rev: 1 } }))
   assert.equal(second.created, true)
   assert.notEqual(second.id, single.id)
 
-  p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId, id: two.id, baseRev: 1, reason: '补说明', fields: { decide: '补一句' } })
+  p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId, id: two.id, baseRev: 1, reason: '补说明', fields: { decide: 'Set 按首次插入顺序迭代，可合并同一标识的多次告警。' } })
   const stale = p.fails(p.agent, attempt({ projectCard: { id: two.id, rev: 1 } }))
   assert.equal(stale.code, 'NEEDS_INPUT')
   assert.deepEqual(stale.fields, ['projectCard.rev'])
@@ -510,7 +515,12 @@ test('pool adoption: with two referencing cards nothing is guessed; a named card
   assert.equal(back.code, 'NEEDS_INPUT')
   assert.match(back.message, /candidate/)
 
-  const elsewhere = p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId, roundId, fields: card })
+  const elsewhere = p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId, roundId, fields: {
+    ...card,
+    purpose: '如何统计合并前后的任务数量差异？',
+    decide: 'Set 的 size 给出不同标识数，与任务总数相减即可得到剔除数量。',
+    cases: [{ key: 'count', name: '全部任务标识相同时只保留一项，剔除总数减一项' }],
+  } })
   const stray = p.fails(p.agent, attempt({ projectCard: { id: elsewhere.id, rev: 1 } }))
   assert.equal(stray.code, 'NEEDS_INPUT')
   assert.deepEqual(stray.fields, ['projectCard'])
@@ -602,7 +612,7 @@ test("pool visits: a restricted project may no longer be revisited and an adopti
   p.db.transact(tx => tx.put(BUCKETS.exchange, 'remote:' + op, true))
   const remote = p.fails(owner, { ...base, requestId: rid('v') })
   assert.equal(remote.code, 'FORBIDDEN')
-  assert.match(remote.message, /另一端/)
+  assert.match(remote.message, /旧版从其他设备导入/)
   // 外端的采用不参与同号复用：再登记是一条新的采用。
   const fresh = p.tech(p.agent, { type: 'adopt', requestId: 'again', id: out.id, cardRev: 1, projectId, fields: ADOPT })
   assert.equal(fresh.created, true)
@@ -707,16 +717,10 @@ test('pool pause: a passing review pinned to a version older than the issue does
   p.tech(p.agent, { type: 'card', requestId: 'rev', id: out.id, baseRev: 1, reason: '改标题', fields: { title: '改个标题' } })
   const bad = p.fail(p.agent, out.id, 2)
   assert.equal(p.paused(out.id)!.paused, true)
-  // 本机写不出这种记录：一条钉在第 1 版上的复核点不了第 2 版的暂停项。它只能随交换包来。
+  // 模拟旧版库中针对不同版次的复核，只能关闭原版对应的暂停项。
   const first = revisions(p, out.id)[0]!
-  const pack = {
-    format: 1,
-    revisions: [],
-    records: [{ id: 'e'.repeat(16), cardId: out.id, cardRev: 1, revOp: first.op, kind: 'verify', scenario: '并发写入', criterion: '输出与串行一致', verdict: 'pass', text: '声称已经复核', evidence: ['e'.repeat(64)], resolves: [bad.id], at: NOW, eventTime: NOW, timeSource: 'server', actor: { role: 'agent' }, endpoint: 'workbench' }],
-    adoptions: [],
-    visits: [],
-  }
-  p.db.transact(tx => techImport(tx, pack))
+  const review = { id: 'e'.repeat(16), cardId: out.id, cardRev: 1, revOp: first.op, kind: 'verify', scenario: '并发写入', criterion: '输出与串行一致', verdict: 'pass', text: '声称已经复核', evidence: ['e'.repeat(64)], resolves: [bad.id], at: NOW, eventTime: NOW, timeSource: 'server', actor: { role: 'agent' }, endpoint: 'workbench' }
+  p.db.transact(tx => tx.put(BUCKETS.techRecords, key(review.id), review))
   assert.deepEqual(p.paused(out.id).open.map(o => o.id), [bad.id])
   // 在暂停项所在的版次上补一条点名并通过的复核才恢复。
   const closed = p.tech(p.agent, { type: 'record', requestId: 'close', id: out.id, cardRev: 2, evidence: [p.proof(subject, 3).id], resolves: [bad.id], fields: PASS })
@@ -732,7 +736,7 @@ test('pool records: a project title is a source mark for every host whose scope 
   const note = (actor: Actor, text: string) => outcome(() => p.tech(actor, { type: 'record', requestId: rid('r'), id: out.id, cardRev: 1, fields: { kind: 'impl', text } }))
   for (const restricted of [false, true]) {
     mark(p, projectId, restricted)
-    // 读得到这个项目的宿主都可能把名称抄进池里，池又是不分级别同步的。标记受限只会让项目更不该外流，不会让这项核对放松。
+    // 读得到这个项目的宿主都可能把名称抄进池里，池内文字对所有获准宿主可见。标记受限只会让项目更不该外流，不会让这项核对放松。
     assert.equal(note(scoped, '不公开的项目名称 里跑通了'), 'NEEDS_INPUT/project', `restricted=${restricted}`)
     assert.equal(note(p.agent, '不公开的项目名称 里跑通了'), 'NEEDS_INPUT/project', `restricted=${restricted}`)
     // 读不到这个项目的宿主本来不知道这个名称，撞上只是巧合，不拦。
@@ -769,7 +773,8 @@ test('pool adoption and visits: text written for one project may not carry the n
   const beta = p.register(p.agent, { type: 'project', requestId: rid('p'), key: 'beta', title: '乙项目' })
   const round = p.register(p.agent, { type: 'round', projectId: beta.id, requestId: rid('r'), key: 'one', title: '第一轮' })
   const mod = p.register(p.agent, { type: 'module', projectId: beta.id, requestId: rid('m'), key: 'mod', title: '调度', code: 'JOB' })
-  p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId: beta.id, roundId: round.id, fields: { ...quiet.card, moduleId: mod.id, techRefs: [{ id: out.id, rev: 1 }] } })
+  const node = p.register(p.agent, { type: 'node', projectId: beta.id, roundId: round.id, requestId: rid('n'), key: 'dedup', title: '调度前去重', done: '同一标识只调度一次' })
+  p.projectWrite(p.agent, { type: 'card', requestId: rid('c'), projectId: beta.id, roundId: round.id, fields: { ...quiet.card, moduleId: mod.id, nodeId: node.id, techRefs: [{ id: out.id, rev: 1 }] } })
   const attempt = (input: PoolInput) => outcome(() => p.tech(p.agent, input))
   const adopt: PoolInput = { type: 'adopt', requestId: rid('a'), id: out.id, cardRev: 1, projectId: beta.id, fields: ADOPT }
   assert.equal(attempt({ ...adopt, fields: { ...ADOPT, summary: '沿用不公开的项目名称的做法' } }), 'NEEDS_INPUT/project')

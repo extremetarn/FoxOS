@@ -1,4 +1,4 @@
-// 技术池写侧与交换测试共用的现场：一个库、几位现签凭据的宿主、入池、写入与暂停状态的取值。
+// 技术池读写测试共用的现场：一个库、几位现签凭据的宿主、入池、写入与暂停状态的取值。
 import type { TestContext } from 'node:test'
 import { authenticate, issue, owner } from '../src/auth.ts'
 import { call, ServiceError } from '../src/service.ts'

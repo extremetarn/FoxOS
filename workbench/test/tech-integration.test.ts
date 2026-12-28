@@ -9,7 +9,6 @@ import { Store } from '../src/store.ts'
 import { call } from '../src/service.ts'
 import { routes } from '../src/routes.ts'
 import { issue, owner, revoke } from '../src/auth.ts'
-import { sha256Hex, stableStringify } from '../src/service/ids.ts'
 import { measured, fields, practice, project } from './tech-sample.ts'
 
 async function request(client: Client, name: string, args: Record<string, unknown>, failed = false) {
@@ -97,6 +96,11 @@ test('tech: scoped MCP, 100 long cards, escaped UTF-8 pages and concurrent recei
   }
   const top = await request(pool, 'techSearch', q)
   assert.equal(top.total, 100)
+  const byCategory = await request(pool, 'techSearch', { category: '全部', limit: 10 })
+  assert.equal(byCategory.categoryCounts['校验与去重'], 100)
+  assert.equal((await request(pool, 'techSearch', { ...q, category: '校验与去重' })).total, 100)
+  assert.equal((await request(pool, 'techSearch', { ...q, category: '前端' })).total, 0)
+  await request(pool, 'techSearch', { ...q, unexpected: true }, true)
   assert.ok(top.items.length > 0 && top.items.length <= 3)
   assert.doesNotMatch(JSON.stringify(top), /正文末尾|仅实验室可见|私有题面标记|contentBase64|techRevisions/)
   assert.equal((await request(pool, 'techSearch', { query: '完全没有收录的图像渲染器' })).total, 0)
@@ -212,226 +216,6 @@ test('tech: scoped MCP, 100 long cards, escaped UTF-8 pages and concurrent recei
   await request(pool, 'techSearch', q, true)
 })
 
-test('tech: owner-only file exchange, restart, both heads, evidence binding, replay and isolation', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'foxos-技术池 交换-'))
-  const a = new Store(join(root, 'a'))
-  let b = new Store(join(root, 'b'))
-  t.after(() => {
-    a.close()
-    b.close()
-    rmSync(root, { recursive: true, force: true })
-  })
-  const left = routes(a, call)
-  let right = routes(b, call)
-  const first = call(a, owner, 'techWrite', {
-    type: 'card',
-    subject: measured(a, 'one'),
-    fields,
-    requestId: 'left',
-  })
-  const second = call(b, owner, 'techWrite', {
-    type: 'card',
-    subject: measured(b, 'two'),
-    fields: { ...fields, title: '另一设备的技术' },
-    requestId: 'right',
-  })
-  const { id } = first
-  const packet = left('poolExport', {}) as any
-  assert.doesNotMatch(JSON.stringify(packet), /私有题面标记|仅实验室可见|FOXOS_TOKEN|contentBase64/)
-  assert.equal((left('poolStatus', {}) as any).pending, 1)
-  assert.throws(() => left('poolImport', { pack: packet }), /本机/)
-  const oversized = structuredClone(packet)
-  oversized.pool.revisions[0].fields.metrics = '字'.repeat(4 * 1024 * 1024)
-  assert.throws(() => right('poolImport', { pack: oversized }), /11 MiB/)
-  const corrupt = structuredClone(packet)
-  corrupt.pool.revisions[0].fields.title = '意外丢失部分数据'
-  assert.throws(() => right('poolImport', { pack: corrupt }), /校验/)
-  const smuggled = structuredClone(packet)
-  smuggled.pool.revisions[0].extra = '原始内容'
-  const { digest, ...rest } = smuggled
-  smuggled.digest = sha256Hex(stableStringify(rest))
-  assert.throws(() => right('poolImport', { pack: smuggled }))
-  assert.equal((right('poolStatus', {}) as any).total, 1)
-  right('poolImport', { pack: packet })
-  b.close()
-  b = new Store(join(root, 'b'))
-  right = routes(b, call)
-  assert.equal((right('poolImport', { pack: packet }) as any).added, 0)
-  assert.equal((right('poolCard', { id }) as any).localOrigin, false)
-  assert.equal((right('poolCard', { id: second.id }) as any).localOrigin, true)
-  assert.doesNotMatch(
-    JSON.stringify(call(b, owner, 'techRead', { id, rev: 1, section: 'source' })),
-    /私有题面标记two/,
-  )
-  left('poolImport', { pack: right('poolExport', {}) })
-  // The right-hand device has sent its own card, but has not yet seen an acknowledgement.
-  assert.deepEqual(right('poolStatus', {}), { pending: 1, total: 2 })
-  right('poolImport', { pack: left('poolExport', {}) })
-  for (const api of [left, right]) assert.deepEqual(api('poolStatus', {}), { pending: 0, total: 2 })
-  for (const [db, name] of [
-    [a, '左端'],
-    [b, '右端'],
-  ] as const) {
-    call(db, owner, 'techWrite', {
-      type: 'card',
-      id,
-      baseRev: 1,
-      fields: { title: name + '修订' },
-      reason: '独立修改',
-      requestId: 'revise',
-    })
-    call(db, owner, 'techWrite', {
-      type: 'record',
-      id,
-      cardRev: 2,
-      fields: { kind: 'impl', text: name + '记录' },
-      requestId: 'impl',
-    })
-  }
-  const a2 = left('poolExport', {}),
-    b2 = right('poolExport', {})
-  left('poolImport', { pack: b2 })
-  right('poolImport', { pack: a2 })
-  const detail = left('poolCard', { id }) as any
-  assert.equal(detail.branches.length, 1)
-  assert.equal(detail.records.length, 1)
-  assert.equal(detail.records[0].text, '左端记录')
-  const fork = { id, rev: 2, op: detail.branches[0].op }
-  const branch = left('poolCard', fork) as any
-  assert.equal(branch.records[0].text, '右端记录')
-  assert.equal((right('poolCard', { id }) as any).records[0].text, '右端记录')
-  const resolved = call(a, owner, 'techWrite', {
-    type: 'card',
-    id,
-    baseRev: 2,
-    requestId: 'merge',
-    fields: { title: '经复核的共同版本' },
-    reason: '按讨论结论收拢两端记录',
-    resolves: [fork.op],
-  })
-  assert.equal(resolved.rev, 3)
-  right('poolImport', { pack: left('poolExport', {}) })
-  left('poolImport', { pack: right('poolExport', {}) })
-  for (const api of [left, right]) {
-    const view = api('poolCard', { id }) as any
-    assert.equal(view.branches.length, 0)
-    assert.equal(view.revision.rev, 3)
-    assert.equal((api('poolCard', fork) as any).records[0].text, '右端记录')
-    assert.deepEqual(api('poolStatus', {}), { pending: 0, total: 7 })
-  }
-  assert.deepEqual((left('poolExport', {}) as any).pool, (right('poolExport', {}) as any).pool)
-  for (const base of [null, packet]) {
-    const clean = new Store(':memory:')
-    try {
-      const restore = routes(clean, call)
-      if (base) restore('poolImport', { pack: base })
-      restore('poolImport', { pack: left('poolExport', {}) })
-      const restored = restore('poolCard', { id }) as any
-      assert.equal(restored.revision.rev, 3, 'resolved fork must also converge from an empty or old library')
-      assert.equal(restored.branches.length, 0)
-      assert.equal(restored.versions.length, 4)
-      assert.equal((restore('poolCard', fork) as any).records[0].text, '右端记录')
-    } finally {
-      clean.close()
-    }
-  }
-})
-
-test('tech: adoption round trip keeps feedback but separates same-number projects and private receipts', (t) => {
-  const a = new Store(':memory:')
-  const b = new Store(':memory:')
-  t.after(() => {
-    a.close()
-    b.close()
-  })
-  const left = routes(a, call)
-  const right = routes(b, call)
-  const { id, rev } = call(a, owner, 'techWrite', {
-    requestId: 'private-source',
-    type: 'card',
-    subject: measured(a),
-    fields,
-  })
-  function adopt(db: Store) {
-    const { projectId, roundId, card } = project(db)
-    const actor = issue(db, '私有宿主标记', [projectId]).host
-    const linked = call(db, actor, 'write', {
-      requestId: 'private-link',
-      type: 'card',
-      projectId,
-      roundId,
-      fields: { ...card, techRefs: [{ id, rev }] },
-    })
-    const adoption = call(db, actor, 'techWrite', {
-      requestId: 'private-adopt',
-      type: 'adopt',
-      id,
-      cardRev: rev,
-      projectId,
-      fields: practice,
-      projectCard: { id: linked.id, rev: linked.rev },
-    })
-    return { actor, projectId, adoption, linked }
-  }
-  const first = adopt(a)
-  const before = left('poolExport', {}) as any
-  assert.equal((right('poolImport', { pack: before }) as any).added, 2)
-  const second = adopt(b)
-  assert.equal(second.projectId, first.projectId)
-  assert.equal(second.linked.id, first.linked.id)
-  assert.notEqual(first.adoption.id, second.adoption.id)
-  const visit = {
-    requestId: 'private-visit',
-    type: 'visit',
-    adoptionId: first.adoption.id,
-    fields: {
-      outcome: 'counterexample',
-      actual: '重复任务重新出现',
-      defect: '归并后次序错误',
-    },
-  }
-  assert.throws(() => call(b, second.actor, 'techWrite', visit), /另一端/)
-  call(a, first.actor, 'techWrite', visit)
-  left('mark', { projectId: first.projectId, restricted: true })
-  assert.throws(
-    () =>
-      call(a, first.actor, 'techWrite', {
-        ...visit,
-        requestId: 'private-restricted',
-      }),
-    /受限/,
-  )
-  const after = left('poolExport', {}) as any
-  const body = JSON.stringify(after)
-  for (const secret of [
-    'private-',
-    '私有宿主标记',
-    '不公开的项目名称',
-    first.actor.id,
-    first.adoption.code,
-    'requestId',
-    'contentBase64',
-  ]) {
-    assert.ok(!body.includes(secret), 'private metadata escaped in exchange')
-  }
-  assert.equal((right('poolImport', { pack: after }) as any).added, 1)
-  assert.equal((right('poolImport', { pack: before }) as any).added, 0)
-  left('poolImport', { pack: right('poolExport', {}) })
-  right('poolImport', { pack: left('poolExport', {}) })
-  for (const api of [left, right]) {
-    const view = api('poolCard', { id }) as any
-    assert.equal(view.paused, true)
-    assert.equal(view.adoptions.length, 2)
-    const reviewed = view.adoptions.find((v: any) => v.id === first.adoption.id)
-    assert.equal(reviewed.local, api === left)
-    assert.equal(reviewed.status, 'counterexample')
-    assert.equal(reviewed.visits.length, 1)
-    assert.equal(view.adoptions.find((v: any) => v.id === second.adoption.id).status, 'pending')
-    assert.deepEqual(api('poolStatus', {}), { pending: 0, total: 4 })
-  }
-  assert.deepEqual((left('poolExport', {}) as any).pool, (right('poolExport', {}) as any).pool)
-})
-
 test('tech: practice and implementation text must not carry marks from another scoped restricted project', (t) => {
   const db = new Store(':memory:')
   t.after(() => db.close())
@@ -468,6 +252,15 @@ test('tech: practice and implementation text must not carry marks from another s
     code: 'MOD',
     title: '批处理',
   })
+  const { id: nodeId } = call(db, owner, 'register', {
+    type: 'node',
+    requestId: 'node-two',
+    projectId,
+    roundId,
+    key: 'dedup',
+    title: '批内去重',
+    done: '同批任务不重复，保留原始次序。',
+  })
   const { id, rev } = call(db, owner, 'techWrite', {
     requestId: 'pool-two',
     type: 'card',
@@ -479,7 +272,7 @@ test('tech: practice and implementation text must not carry marks from another s
     type: 'card',
     projectId,
     roundId,
-    fields: { ...one.card, moduleId, techRefs: [{ id, rev }] },
+    fields: { ...one.card, moduleId, nodeId, techRefs: [{ id, rev }] },
   })
   const actor = issue(db, '双项目宿主', [one.projectId, projectId]).host
   const adopt = { type: 'adopt', id, cardRev: rev, projectId, fields: practice }
@@ -502,115 +295,8 @@ test('tech: practice and implementation text must not carry marks from another s
   for (const marker of [privateName, privatePath])
     check({ type: 'visit', adoptionId, fields: { outcome: 'confirmed', actual: '实测见 ' + marker } }, marker)
   assert.deepEqual(seen, ['project', 'project', 'path', 'path', 'project', 'path'])
-  const pack = JSON.stringify(api('poolExport', {}))
-  for (const marker of [privateName, privatePath]) assert.ok(!pack.includes(marker))
-})
-
-test('tech: simultaneous follow-ups keep their order and final outcome on both devices', (t) => {
-  const local = new Store(':memory:')
-  const peer = new Store(':memory:')
-  t.after(() => {
-    local.close()
-    peer.close()
-  })
-  const left = routes(local, call)
-  const right = routes(peer, call)
-  const { projectId, roundId, card } = project(local)
-  const subject = measured(local)
-  const { id, rev } = call(local, owner, 'techWrite', {
-    type: 'card',
-    subject,
-    fields,
-    requestId: 'create',
-  })
-  call(local, owner, 'write', {
-    requestId: 'link',
-    type: 'card',
-    projectId,
-    roundId,
-    fields: { ...card, techRefs: [{ id, rev }] },
-  })
-  const adoption = call(local, owner, 'techWrite', {
-    type: 'adopt',
-    id,
-    cardRev: rev,
-    fields: practice,
-    projectId,
-    requestId: 'adoption',
-  })
-  const sameTick = { now: () => '2026-12-25T09:00:00.000Z' }
-  const expected: string[] = []
-  for (let i = 0; i < 10; i++) {
-    const actual = '第 ' + (i + 1) + ' 次回访'
-    expected.push(actual)
-    const fields =
-      i % 2
-        ? { outcome: 'partial', actual, difference: '部分成功' }
-        : { outcome: 'counterexample', actual, defect: '部分次序改变' }
-    call(
-      local,
-      owner,
-      'techWrite',
-      {
-        type: 'visit',
-        adoptionId: adoption.id,
-        requestId: 'rapid-' + i,
-        fields,
-      },
-      sameTick,
-    )
-  }
-  const packet = left('poolExport', {})
-  right('poolImport', { pack: packet })
-  right('poolImport', { pack: packet })
-  for (const api of [left, right]) {
-    const view = api('poolCard', { id }) as any
-    assert.equal(view.paused, true)
-    assert.equal(view.adoptions[0].status, 'partial')
-    assert.deepEqual(
-      view.adoptions[0].visits.map((v: any) => v.actual),
-      expected.toReversed(),
-    )
-    const feedback = api('techRead', { id, rev, section: 'feedback' }) as any
-    assert.deepEqual(
-      feedback.data.items.slice(1).map((v: any) => v.parts.actual),
-      expected,
-    )
-  }
-  // A review may name counterexample visits, including when all arrive in one package.
-  const issues = (left('poolCard', { id }) as any).open
-  assert.equal(issues.length, 5)
-  const evidence = call(local, owner, 'labRead', { id: subject, round: 1 }).round!.evidence
-  call(local, owner, 'techWrite', {
-    type: 'record',
-    id,
-    cardRev: rev,
-    requestId: 'visit-check',
-    evidence,
-    resolves: issues.map((v: any) => v.id),
-    fields: {
-      kind: 'verify',
-      scenario: '复核保序',
-      criterion: '逐项相同',
-      verdict: 'pass',
-      text: '已核实次序',
-    },
-  })
-  const reviewed = left('poolExport', {}) as any
-  const { digest, ...missingProof } = structuredClone(reviewed)
-  missingProof.pool.records[0].evidence = []
-  const invalid = { ...missingProof, digest: sha256Hex(stableStringify(missingProof)) }
-  const before = right('poolExport', {})
-  assert.throws(() => right('poolImport', { pack: invalid }))
-  assert.deepEqual(right('poolExport', {}), before)
-  assert.equal((right('poolCard', { id }) as any).paused, true)
-  const clean = new Store(':memory:')
-  t.after(() => clean.close())
-  for (const receive of [right, routes(clean, call)]) {
-    receive('poolImport', { pack: reviewed })
-    assert.equal((receive('poolCard', { id }) as any).paused, false)
-    assert.deepEqual((receive('poolExport', {}) as any).pool, reviewed.pool)
-  }
+  const detail = JSON.stringify(api('poolCard', { id }))
+  for (const marker of [privateName, privatePath]) assert.ok(!detail.includes(marker))
 })
 
 test('tech: one real project plus two lab trials, no indirect disclosure after restriction', () => {
@@ -678,7 +364,7 @@ test('tech: one real project plus two lab trials, no indirect disclosure after r
     })
     assert.doesNotMatch(JSON.stringify(source), /不公开的项目名称|项目原件|JOB-01/)
     assert.doesNotMatch(
-      JSON.stringify(api('poolExport', {})),
+      JSON.stringify(saved),
       /不公开的项目名称|项目原件|empty input returned empty/,
     )
   } finally {

@@ -8,7 +8,7 @@ import { call } from '../src/service.ts'
 import { computeValidation } from '../src/service/validation.ts'
 import { Store } from '../src/store.ts'
 import type { Actor, Attachment, CardFields, ContextOutput, EventRow, IdeaFields, Level, ReportFields, WriteOutput } from '../src/service/types.ts'
-import { NOW, append, atLevel, card, fixture, idea, proofInput, report, resultInput, seed } from './service-fixture.ts'
+import { NOW, append, atLevel, card, fixture, idea, proofInput, receiptFields, report, resultInput, seed } from './service-fixture.ts'
 
 test('a request id belongs to one piece of content: retries replay it, other content is refused, refusals stay on record', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'foxos-ledger-'))
@@ -20,17 +20,20 @@ test('a request id belongs to one piece of content: retries replay it, other con
   assert.equal(again.replayed, true)
   assert.deepEqual({ ...again, replayed: undefined }, { ...first, replayed: undefined })
 
-  const reused = f.fails(f.agent, 'write', card({ fields: { title: '改名了' } }))
+  const reused = f.fails(f.agent, 'write', card({ fields: receiptFields }))
   assert.equal(reused.code, 'REQUEST_ID_REUSED')
   assert.equal(reused.details?.code, first.code)
   assert.equal(reused.toJSON().state, '未写入')
 
   // 入参不对不入账：修正后沿用原编号，取号也不留空洞。
   const number = Number(first.code.slice(2))
-  const broken = f.fails(f.agent, 'write', card({ requestId: 'broken', fields: { title: '' } }))
-  assert.equal(broken.code, 'NEEDS_INPUT')
-  assert.equal(broken.retryable, true)
-  const fixed = f.write(f.agent, card({ requestId: 'broken' }))
+  for (const title of ['', '存储模块']) {
+    const broken = f.fails(f.agent, 'write', card({ requestId: 'broken', fields: { ...receiptFields, title } }))
+    assert.equal(broken.code, 'NEEDS_INPUT')
+    assert.ok(broken.fields?.includes('title'))
+    assert.equal(broken.retryable, true)
+  }
+  const fixed = f.write(f.agent, card({ requestId: 'broken', fields: receiptFields }))
   assert.equal(fixed.code, `W-${String(number + 1).padStart(2, '0')}`)
   assert.equal(fixed.id, 'DB-02')
 
@@ -91,7 +94,7 @@ test('evidence must exist before a revision that cites it is published; either t
 
   const proof = f.attach(f.agent, proofInput())
   const byId = f.write(f.agent, card({ requestId: 'by-id', evidence: [proof.attachmentId] }))
-  const byDigest = f.write(f.agent, card({ requestId: 'by-digest', evidence: [proof.sha256.toUpperCase()] }))
+  const byDigest = f.write(f.agent, card({ requestId: 'by-digest', fields: receiptFields, evidence: [proof.sha256.toUpperCase()] }))
   assert.deepEqual([byId.id, byDigest.id], ['DB-01', 'DB-02'])
   assert.deepEqual(
     f.read(f.agent, { id: byDigest.id }).linked?.evidence.map((e) => e.id),
@@ -201,10 +204,13 @@ test('a record joins the round of what it relates to, and every revision keeps t
 
   const follows = f.write(f.agent, card({ requestId: 'follows', fields: { nodeId: ship.id } }))
   assert.equal(roundOf(follows.id), next.id)
-  assert.deepEqual(f.fails(f.agent, 'write', card({ requestId: 'clash', roundId: s.r.id, fields: { nodeId: ship.id } })).fields, ['roundId'])
+  assert.deepEqual(f.fails(f.agent, 'write', card({ requestId: 'clash', roundId: s.r.id, fields: { ...receiptFields, nodeId: ship.id } })).fields, ['roundId'])
   const explicit = f.write(f.agent, card({ requestId: 'explicit', roundId: s.r.id }))
   assert.equal(roundOf(explicit.id), s.r.id)
-  assert.equal(roundOf(f.write(f.agent, card({ requestId: 'latest' })).id), next.id)
+  const check = f.register(f.agent, { type: 'node', requestId: 'n4', key: 'check', title: '复核选型', done: '确认恢复策略' })
+  assert.equal(roundOf(check.id), next.id)
+  const latest = f.write(f.agent, card({ requestId: 'latest', fields: { ...receiptFields, nodeId: check.id } }))
+  assert.equal(roundOf(latest.id), next.id)
 
   const asked = f.write(f.agent, idea('断电后还能读吗？', { requestId: 'asked', fields: { link: { type: 'card', id: explicit.id } } }))
   assert.equal(roundOf(asked.id), s.r.id)
@@ -214,15 +220,24 @@ test('a record joins the round of what it relates to, and every revision keeps t
   // 追加修订不挪动所属轮次。
   assert.deepEqual(f.fails(f.agent, 'write', append(explicit.id, 1, 'move', {}, { roundId: next.id })).fields, ['roundId'])
 
-  // 换挂到另一个节点后，旧版本仍指向当时的节点。
-  assert.equal(f.write(f.agent, append(follows.id, 1, 'move', { nodeId: s.choose.id })).rev, 2)
+  // 既不能跨轮次改挂，也不能将卡片从节点解绑。两次拒绝都不改变关联和版本。
+  for (const nodeId of [s.choose.id, null]) {
+    const error = f.fails(f.agent, 'write', append(follows.id, 1, 'move-' + nodeId, { nodeId }))
+    assert.equal(error.code, 'NEEDS_INPUT')
+    assert.ok(error.fields?.includes('nodeId'))
+  }
+  assert.deepEqual(f.read(f.agent, { id: ship.id }).linked?.cards?.map((x) => x.head.id), [follows.id])
+  assert.deepEqual(f.read(f.agent, { id: s.choose.id }).linked?.cards?.map((x) => x.head.id), [explicit.id])
+
+  // 允许纠正本轮关联。旧版本仍指向当时的节点。
+  assert.equal(f.write(f.agent, append(follows.id, 1, 'correct', { nodeId: check.id })).rev, 2)
   const now = f.read(f.agent, { id: follows.id })
-  assert.deepEqual([(now.revision?.fields as CardFields).nodeId, now.record?.nodeId], [s.choose.id, s.choose.id])
+  assert.deepEqual([(now.revision?.fields as CardFields).nodeId, now.record?.nodeId, now.record?.roundId], [check.id, check.id, next.id])
   assert.equal((f.read(f.agent, { id: follows.id, rev: 1 }).revision?.fields as CardFields).nodeId, ship.id)
   assert.deepEqual(f.read(f.agent, { id: ship.id }).linked?.cards, [])
   assert.deepEqual(
-    f.read(f.agent, { id: s.choose.id }).linked?.cards?.map((x) => x.head.id),
-    [follows.id],
+    f.read(f.agent, { id: check.id }).linked?.cards?.map((x) => x.head.id),
+    [follows.id, latest.id],
   )
 })
 

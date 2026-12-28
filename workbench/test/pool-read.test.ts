@@ -88,6 +88,148 @@ function size(data: unknown) {
 }
 const rejected = (e: any) => e.code === 'NEEDS_INPUT' && e.fields.includes('cursor')
 
+test('分类按当前版和正向字段生成，多标签先过滤再分页，说明命中依据', (t) => {
+  const db = new Store(':memory:')
+  t.after(() => db.close())
+  const search = (input: TechSearchInput) => db.read((tx) => techSearch(tx, actor, input))
+  const xls = insert(db, 1, {
+    title: '批量 XLSX 导出',
+    env: 'Java 8、Db2',
+    preconditions: '前端提交参数',
+  })
+  insert(db, 2, {
+    title: '批量 XLSX 导入',
+    env: 'JDK 8、Db2',
+    excludes: '不支持前端',
+  })
+  insert(db, 3, {
+    title: '输入框焦点',
+    env: 'JavaScript 浏览器，Playwright 检查动效',
+    comparison: '数据库',
+  })
+  insert(db, 4, {
+    title: '样例',
+    env: '无',
+    metrics: '图表显示',
+    recheck: '数据库',
+    principle: '动画',
+  })
+  const page = search({ category: '全部', limit: 1 })
+  for (const blank of ['', '   ']) {
+    const same = search({ category: '全部', query: blank, limit: 1 })
+    assert.deepEqual(same.items, page.items)
+    assert.deepEqual(same.categoryCounts, page.categoryCounts)
+    assert.equal(search({ category: '全部', query: blank, cursor: page.nextCursor }).items.length, 3)
+  }
+  assert.throws(() => search({ query: ' ' }))
+  assert.equal(page.total, 4)
+  assert.equal(page.categoryCounts?.前端, 1)
+  assert.equal(page.categoryCounts?.后端, 2)
+  assert.equal(page.categoryCounts?.数据库, 2)
+  assert.equal(page.categoryCounts?.未分类, 1)
+  assert.equal(search({ category: '动效与过渡' }).total, 0)
+  assert.equal(search({ category: '表单与输入' }).items[0].title, '输入框焦点')
+  const query = { category: '数据库', query: '批量', limit: 1 }
+  const db1 = search(query)
+  assert.equal(db1.total, 2)
+  assert.ok(db1.nextCursor)
+  assert.match(db1.items[0].why, /数据库.*环境.*Db2/i)
+  assert.throws(() => search({ ...query, category: '后端', cursor: db1.nextCursor }), rejected)
+  const db2 = search({ ...query, cursor: db1.nextCursor })
+  assert.notEqual(db1.items[0].op, db2.items[0].op)
+  assert.equal(search({ query: '导出', category: '文件与导入导出' }).items[0].op, xls.op)
+  assert.equal(search({ query: '焦点', category: '数据库' }).total, 0)
+  assert.throws(() => search({ category: '错误分类' }))
+  assert.throws(() => search({}))
+  const next = {
+    ...xls,
+    op: 'abcdabcdabcdabcd',
+    rev: 2,
+    fields: { ...xls.fields, title: 'HTTP 服务', env: 'Linux' },
+  }
+  db.transact((tx) => {
+    tx.put('techRevisions', key(xls.id, next.op), next)
+    tx.put('techCards', key(xls.id), {
+      id: xls.id,
+      rev: 2,
+      head: next.op,
+      title: next.fields.title,
+      pending: [],
+      updatedAt: at,
+    })
+  })
+  assert.equal(search({ category: '数据库' }).total, 1)
+  assert.equal(search({ category: '服务与网络' }).items[0].op, next.op)
+  assert.throws(() => search({ ...query, cursor: db1.nextCursor }), rejected)
+})
+
+test('技术层与问题类型分别判定，运行环境和等待时间不挤掉性能信息', (t) => {
+  const db = new Store(':memory:')
+  t.after(() => db.close())
+  insert(db, 1, {
+    title: 'Db2 工作簿批量导出',
+    problem: '多列汇总，控制服务内存与等待时间',
+    env: 'Java 8、Db2、XLSX，配套下载页面',
+  })
+  insert(db, 2, {
+    title: 'XLSX 暂存导入与幂等发布',
+    problem: '限制读取工作簿时的内存开销',
+    env: 'JDK 8、Db2',
+  })
+  insert(db, 3, {
+    title: '听写会话生命周期',
+    problem: '下拉刷新',
+    env: '无头 Edge，Playwright',
+  })
+  const find = (category: string) => db.read((tx) => techSearch(tx, actor, { category }))
+  assert.equal(find('性能与效率').total, 2)
+  assert.equal(find('数据库').total, 2)
+  assert.equal(find('时间与本地化').total, 0)
+  assert.equal(find('反馈与加载').total, 0)
+  assert.equal(find('表单与输入').total, 0)
+  assert.equal(find('前端').total, 1)
+  assert.equal(find('指针与手势').total, 1)
+  insert(db, 4, {
+    title: 'CSS 自定义属性动画',
+    problem: '导出可调尺寸和周期的加载图形',
+  })
+  assert.equal(find('文件与导入导出').total, 2)
+})
+
+test('分类浏览在同等匹配时优先展示实践，其次按复核时间和卡号排序', (t) => {
+  const db = new Store(':memory:')
+  t.after(() => db.close())
+  const rows = [1, 2, 3, 4].map((i) => insert(db, i))
+  const [used, other, earlier, later] = rows
+  db.transact((tx) => {
+    tx.put('techAdoptions', key('adopt'), { id: 'adopt', revOp: used.op })
+    tx.put('techVisits', key('visit'), {
+      adoptionId: 'adopt',
+      outcome: 'confirmed',
+      at,
+    })
+    for (const r of [earlier, later]) {
+      tx.put('techRecords', key(r.op), {
+        id: r.op,
+        revOp: r.op,
+        kind: 'check',
+        verdict: 'pass',
+        at: r === earlier ? at : '2026-12-26T00:00:00.000Z',
+      })
+    }
+  })
+  const browse = db.read((tx) => techSearch(tx, actor, { category: '后端', limit: 4 }))
+  assert.deepEqual(
+    browse.items.map((i) => i.id),
+    [used.id, later.id, earlier.id, other.id],
+  )
+  const keyword = db.read((tx) => techSearch(tx, actor, { category: '后端', query: '去重', limit: 4 }))
+  assert.deepEqual(
+    keyword.items.map((i) => i.id),
+    rows.map((r) => r.id).sort(),
+  )
+})
+
 test('pool query: distinguish C, C++ and C# in technical names', (t) => {
   const db = new Store(':memory:')
   t.after(() => db.close())

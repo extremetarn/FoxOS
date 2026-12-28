@@ -1,7 +1,7 @@
 // An opt-in, self-contained example for the local workbench.
 // Stable operation IDs let an interrupted import continue where it stopped.
 export async function example(send) {
-  const prefix = 'foxos-local-demo-v1-'
+  const prefix = 'foxos-local-demo-v3-'
   const run = (tool, key, body) => send(tool, { ...body, requestId: prefix + key, eventTime: null })
   const register = (type, key, title, extra = {}) =>
     run('register', key, { type, key: prefix + key, title, ...extra })
@@ -31,19 +31,16 @@ export async function example(send) {
   await node('review', '联调验收', '在隔离项目中核对结果。', '保留失败与证据缺口。', [flow, mcp])
   const write = (type, key, fields, extra = {}) =>
     run('write', key, { projectId, roundId, type, fields, ...extra })
-  const card = async (code, moduleTitle, nodeId, title, purpose, constraint, decide, cases, extras = {}) => {
+  const card = async (code, moduleTitle, nodeId, choice, purpose, constraint, decide, cases, extras = {}) => {
     const { id: moduleId } = await register('module', 'module-' + code, moduleTitle, { projectId, code })
     return write('card', 'card-' + code, {
-      title,
+      choice,
       moduleId,
       nodeId,
-      kind: '技术',
       purpose,
       constraint,
       decision: 'adopted',
       decide,
-      cost: '迭代时要维护历史版本与证据关联。',
-      recheck: '使用范围或数据规模发生变化时重新评估。',
       cases: cases.map((name, i) => ({ name, key: code.toLowerCase() + '-' + (i + 1) })),
       ...extras,
     })
@@ -52,15 +49,21 @@ export async function example(send) {
     'UI',
     '工作区',
     ui,
-    '工作台快捷导航',
-    '保留项目目录的阅读空间，方便打开跨项目工具。',
-    '窄窗口也要能访问常用工具。',
-    '把工具和设置固定在目录底部，便于发现。',
-    ['窄窗口', '项目切换'],
-    { decision: 'candidate' },
+    'HTML Popover API',
+    '如何按需打开跨项目工具菜单，保留目录的阅读空间？',
+    '窄窗口要能打开工具，键盘用户应能关闭菜单。',
+    '浏览器可以在顶层展示弹出内容，点击外部或按 Esc 即可关闭。',
+    ['窄窗口', '键盘关闭'],
+    {
+      kind: '浏览器 API',
+      decision: 'candidate',
+      options: [{ name: 'React useState', cost: '需自行监听点击外部与焦点变化。' }],
+      cost: '浏览器的弹出状态需要与应用侧栏的状态保持一致。',
+      recheck: '菜单与其他抽屉需要互斥打开时重新评估。',
+    },
   )
   const q = await write('idea', 'why', {
-    text: '能把工具和设置放到左上角的菜单里，让目录多显示几条记录吗？',
+    text: '能让菜单和项目目录共用同一个展开状态，再把键盘焦点还给左上角图标吗？',
     link: { type: 'card', id: design.id, rev: 1 },
   })
   const v = await write(
@@ -68,27 +71,39 @@ export async function example(send) {
     'ui-revision',
     {
       decision: 'adopted',
-      decide: '左上角的狐狸图标打开实验室、技术储备池和项目设置。目录下方保留新增记录。',
-      impl: '菜单浮在顶栏下方。按方向键选择，按 Esc 返回图标。',
+      kind: '状态管理',
+      choice: 'React useState',
+      cases: [
+        { key: 'ui-1', name: '窄窗口' },
+        { key: 'ui-2', name: '键盘关闭' },
+        { key: 'ui-3', name: '菜单与侧栏互斥' },
+      ],
+      decide: '菜单和侧栏共用一个 drawer 状态，一次只能打开一个。组件按状态显示菜单并管理键盘焦点。',
+      options: [{ name: 'HTML Popover API', cost: '需要额外同步浏览器弹出状态与应用状态。' }],
+      cost: '需处理点击外部、焦点移出和键盘关闭，并在收起时移除监听。',
+      recheck: '菜单与侧栏改为允许同时展开时重新评估。',
+      impl: 'FoxNavigation 根据 drawer 显示菜单，按 Esc 后关闭并将焦点移回图标。',
+      paths: ['workbench/web/App.jsx'],
     },
-    { id: design.id, baseRev: 1, reason: '为目录留出更多空间。' },
+    { id: design.id, baseRev: 1, reason: '菜单和侧栏需要互斥，并支持键盘操作。' },
   )
   await write(
     'idea',
     'response',
-    { step: '处理', status: '已采纳', note: '快捷导航已移至左上角，另需核对小窗口下的可用性。' },
-    { id: q.id, baseRev: 1, reason: '记录入口调整与待验证事项' },
+    { step: '处理', status: '已采纳', note: '菜单和侧栏已共享展开状态，需在窄窗口中验证焦点恢复。' },
+    { id: q.id, baseRev: 1, reason: '记录菜单状态管理的调整。' },
   )
   const sqlite = await card(
     'DB',
     '本机存储',
     db,
-    'SQLite 本机事务',
+    'SQLite',
     '保留修订、操作事件、凭据和附件。',
     '离线启动，两个宿主可能同时写入。',
     'Node.js 24 内置 SQLite 支持本机持久化，无须安装独立数据库服务。BEGIN IMMEDIATE 在检查基准版本前锁定写入顺序。',
     ['事务中断', '并发修订', '重启回查', '证据校验'],
     {
+      kind: '关系型数据库',
       paths: ['workbench/src/store.ts'],
       options: [{ name: '独立数据库服务', cost: '首次使用还要配置和维护单独进程。' }],
       cost: '同一时刻只有一个写入方。',
@@ -99,13 +114,16 @@ export async function example(send) {
     'ALG',
     '项目流程',
     flow,
-    'Kahn 拓扑分层',
+    'Kahn 拓扑排序',
     '根据依赖排列项目节点。',
     '同一层允许并行，成环不能凭空编排先后。',
-    '按入度依次处理节点，深度取所有前驱的最大深度加一。',
+    '零入度队列能一并找出可并行节点，还能用剩余入度识别受阻节点。',
     ['并行分支', '汇合', '环检测'],
     {
-      kind: '算法',
+      kind: '图算法',
+      options: [{ name: '深度优先遍历', cost: '要额外记录访问状态并在回溯时计算层级。' }],
+      cost: '需维护入度表和待处理队列。',
+      recheck: '改为增量更新大型依赖图时重新评估。',
       paths: ['workbench/web/model.mjs'],
       algorithm: {
         io: '输入有向图，输出分层节点与阻塞编号。',
@@ -124,11 +142,17 @@ export async function example(send) {
     'MCP',
     '智能体接入',
     mcp,
-    '本机 MCP 与配套 Skill',
+    'MCP 标准输入输出传输',
     '让助手在阶段变化时登记记录。',
     '写入结果丢失时不能重复生成修订。',
-    'MCP 校验项目、身份和版本。Skill 引导助手先定位项目，再登记、写入并按请求号查结果。',
+    '宿主可通过标准工具接口调用写入与回查操作，连接中断后可用同一请求号确认结果。',
     ['授权范围', '重复请求', '失效凭据'],
+    {
+      kind: '通信协议',
+      options: [{ name: '本机 HTTP 接口', cost: '需要维护本机端口和宿主侧独立接入配置。' }],
+      cost: '每个宿主都要启动并管理自己的服务进程。',
+      recheck: '宿主不再支持拉起子进程或需要跨设备访问时重新评估。',
+    },
   )
   await write('idea', 'open', {
     text: '两位助手并发修改时，如何确认旧版本没有被覆盖？',

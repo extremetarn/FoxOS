@@ -108,14 +108,17 @@ test('stdio: independent clients, scope enforcement, revocation and recovery on 
     eventTime: null,
     evidence: [proof.attachmentId],
     fields: {
-      title: 'SQLite',
+      choice: 'SQLite',
       kind: '数据库',
-      purpose: '本机记录',
+      purpose: '断网时如何在本机持久化记录并保证重启后可读？',
       moduleId: mod.id,
       nodeId: node.id,
       constraint: '单机环境',
       decision: 'candidate',
-      decide: '试用',
+      decide: 'SQLite 在本机文件中提交事务，不依赖网络连接。',
+      options: [{ name: 'JSON 文件', cost: '需要自行处理并发写入和不完整文件的恢复。' }],
+      cost: '写事务需要串行执行。',
+      recheck: '并发写入时持续出现超时。',
       cases: [{ key: 'offline', name: '独立运行' }],
     },
   }
@@ -216,6 +219,10 @@ test('stdio: independent clients, scope enforcement, revocation and recovery on 
   assert.equal((await run(a, 'write', { ...revise, requestId: 'conflict' }, true)).error.code, 'STALE_BASE')
   const before = await run(b, 'read', { ...scope, id: card.id, rev: 1, history: true })
   assert.equal(before.revision.actor.id, first.host.id)
+  assert.equal(before.revision.fields.choice, 'SQLite')
+  assert.equal(before.revision.fields.title, cardInput.fields.choice)
+  assert.equal(before.revision.fields.nodeId, node.id)
+  assert.deepEqual(before.revision.fields.options, cardInput.fields.options)
   assert.equal(before.revision.eventTime, null)
   assert.equal(before.linked.evidence[0].sha256, proof.sha256)
   assert.equal(before.history.length, 2)
@@ -228,5 +235,7 @@ test('stdio: independent clients, scope enforcement, revocation and recovery on 
   assert.equal((await run(c, 'result', { requestId: 'same-source' })).receipt.id, subject.id)
   assert.equal((await run(c, 'labRead', { id: subject.id })).subject.goal, proposal.fields.goal)
   assert.equal((await run(c, 'result', { requestId: 'card-1' })).status, 'done')
-  assert.equal((await run(c, 'read', { ...scope, id: card.id })).revision.actor.id, second.host.id)
+  const current = await run(c, 'read', { ...scope, id: card.id })
+  assert.equal(current.revision.actor.id, second.host.id)
+  assert.deepEqual([current.revision.fields.choice, current.record.nodeId], ['SQLite', node.id])
 })

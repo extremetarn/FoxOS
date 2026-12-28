@@ -1,4 +1,7 @@
+import { cardProse } from '../src/service/card-prose.mjs'
 import { strToU8, zipSync } from 'fflate'
+import { checkChoiceName, checkDuplicateSelection, checkSelection, choiceKey } from '../src/service/selection.ts'
+export { choiceKey }
 import { decision, status, title } from './model.mjs'
 import { example } from './example.mjs'
 import { desktop, requestDesktop } from './desktop.mjs'
@@ -40,8 +43,11 @@ export async function getState(projectId) {
 }
 const format = (at) => (at ? new Date(at).toLocaleString('zh-CN', { hour12: false }) : '未知')
 const page = { card: 'cards', node: 'flow', idea: 'ideas', report: 'reports', result: 'reports' }
-function view(h, v, s) {
-  const f = v.fields
+function nodeTitles(s) {
+  return new Map(s.revisions.filter((v) => v.type === 'node').map((v) => [v.id, v.fields.title]))
+}
+function view(h, v, s, titles) {
+  const f = h.type === 'card' ? cardProse(v.fields) : v.fields
   const x = {
     id: h.id,
     code: h.id,
@@ -55,7 +61,8 @@ function view(h, v, s) {
     at: format(v.at),
     occurredAt: v.eventTime,
     received: v.at,
-    raw: f,
+    sequence: v.sequence,
+    raw: v.fields,
     refs: [],
     fields: {},
     evidence: s.attachments.filter((a) =>
@@ -64,14 +71,18 @@ function view(h, v, s) {
   }
   if (h.type === 'card') {
     const a = f.algorithm
+    const node = 'nodeId' in f ? f.nodeId : v.rev === h.rev ? h.nodeId : null
+    const mod = s.modules.find((m) => m.id === h.moduleId)?.title
     const results = s.revisions.filter(
       (r) => r.type === 'result' && r.fields.cardId === h.id && r.fields.cardRev === v.rev,
     )
     Object.assign(x, {
       title: f.title,
-      node: 'nodeId' in f ? f.nodeId : h.nodeId,
+      node,
+      nodeLabel: node ? [node, titles.get(node)].filter(Boolean).join(' · ') : '待关联节点',
       kind: f.kind,
-      mod: s.modules.find((m) => m.id === h.moduleId)?.title,
+      mod,
+      choice: f.choice,
       dec: f.decision,
       purpose: f.purpose,
       category: a ? '算法' : '技术',
@@ -88,13 +99,16 @@ function view(h, v, s) {
       }),
       validation: v.validation,
       fields: {
-        模块: x.mod || s.modules.find((m) => m.id === h.moduleId)?.title,
-        用途: f.purpose,
-        约束: f.constraint,
+        技术类别: f.kind,
+        选型决定: decision({ dec: f.decision }),
+        节点问题: f.purpose,
+        当时约束: f.constraint,
         选型依据: f.decide,
-        候选与代价: f.options?.map((o) => o.name + ' · ' + o.cost).join('\n'),
-        维护成本: f.cost,
+        备选与代价: f.options?.map((o) => o.name + ' · ' + o.cost).join('\n'),
+        无备选原因: f.noAlternativeReason,
+        采用代价: f.cost,
         重新评估: f.recheck,
+        归档模块: mod,
         实现情况: f.impl,
         验证环境: f.env,
         依据: f.facts
@@ -160,10 +174,12 @@ const pathKey = (s) => s.replaceAll('\\', '/').replace(/\/$/, '')
 export function getProject(s, route) {
   if (!s?.key) return { local: [], nodes: [], rounds: [] }
   const project = s.projects.find((x) => x.id === s.key)
+  const titles = nodeTitles(s)
   const history = new Map()
-  for (const v of s.revisions) {
+  // Snapshot revisions follow the store's insertion order, including ties in received timestamps.
+  for (const [sequence, v] of s.revisions.entries()) {
     if (!history.has(v.id)) history.set(v.id, [])
-    history.get(v.id).push(v)
+    history.get(v.id).push({ ...v, sequence })
   }
   const rounds = s.records
     .filter((x) => x.type === 'round')
@@ -175,7 +191,7 @@ export function getProject(s, route) {
       let level = '普通'
       const versions = history.get(h.id).map((v) => {
         level = v.level || level
-        return view(h, { ...v, level }, s)
+        return view(h, { ...v, level }, s, titles)
       })
       const item = { ...versions.at(-1), versions }
       if (h.type === 'card') item.unread = item.dec === 'adopted' && s.seen?.[h.id] !== item.rev
@@ -305,7 +321,53 @@ export async function save(p, m, f, id) {
   const args = { ...base, type: t === 'answer' ? 'idea' : t }
   if (x) Object.assign(args, { id: x.id, baseRev: x.rev, reason: val('reason') || val('step') || '回应想法' })
   const fields = {}
-  if (t === 'card') {
+  if (t === 'supplement') {
+    if (x?.type !== 'card' || x.choice) throw Error('请从旧版技术卡的最新版本补充资料。')
+    if (!val('reason')) throw Error('请填写补充资料的原因。')
+    if (!val('impl') && !f.get('file')?.name && (!val('level') || val('level') === x.level))
+      throw Error('请补充实现情况、上传证据或调整资料级别。')
+    args.type = 'card'
+    if (val('impl')) fields.impl = [x.raw.impl, val('impl')].filter(Boolean).join('\n')
+  } else if (t === 'card') {
+    const nodeId = val('node')
+    const node = p.nodes.find((n) => n.id === nodeId)
+    if (!node) throw Error('请选择本轮的流程节点。')
+    const choice = val('choice')
+    const kind = val('kind')
+    const options = lines(val('options')).map((row, i) => {
+      const [first, ...rest] = row.split('|')
+      const name = first.trim(), cost = rest.join('|').trim()
+      if (!name || !cost) throw Error('请补全第 ' + (i + 1) + ' 项备选方案的名称和代价，用 | 分隔。')
+      return { name, cost }
+    })
+    const noAlternativeReason = val('noAlternativeReason')
+    const names = lines(val('cases'))
+    if (new Set(names).size !== names.length) throw Error('场景名称不能重复')
+    const cases = names.map((name, i) => ({
+      name,
+      key: x?.raw.cases?.find((a) => a.name === name)?.key || 'r' + ((x?.rev || 0) + 1) + '-' + (i + 1),
+    }))
+    Object.assign(fields, {
+      nodeId,
+      choice,
+      options,
+      ...(noAlternativeReason || x?.raw.noAlternativeReason ? { noAlternativeReason: noAlternativeReason || null } : {}),
+      kind,
+      purpose: val('purpose'),
+      constraint: val('constraint'),
+      decision: val('decision'),
+      decide: val('body'),
+      cost: val('cost'),
+      recheck: val('recheck'),
+      cases,
+      paths: lines(val('paths')),
+    })
+    checkChoiceName(choice, kind, val('module'), node.t, fields.purpose, fields.constraint, node.raw.goal)
+    checkSelection({ ...fields, title: choice })
+    checkDuplicateSelection(
+      fields,
+      p.cards.filter((c) => c.id !== x?.id && c.node === nodeId).map((c) => ({ id: c.id, fields: c.raw })),
+    )
     let mod = p.modules.find((a) => a.title === val('module'))
     if (!mod)
       mod = await send('register', {
@@ -316,36 +378,12 @@ export async function save(p, m, f, id) {
         title: val('module'),
         code: val('prefix').toUpperCase(),
       })
-    const names = lines(val('cases'))
-    if (new Set(names).size !== names.length) throw Error('场景名称不能重复')
-    const cases = names.map((name, i) => ({
-      name,
-      key: x?.raw.cases?.find((a) => a.name === name)?.key || 'r' + ((x?.rev || 0) + 1) + '-' + (i + 1),
-    }))
-    Object.assign(fields, {
-      moduleId: mod.id,
-      title,
-      kind: val('category') || x?.raw.kind || '技术',
-      purpose: val('purpose'),
-      constraint: val('constraint'),
-      decision: val('decision'),
-      decide: val('body'),
-      cost: val('cost'),
-      recheck: val('recheck'),
-      cases,
-      paths: lines(val('paths')),
-    })
+    fields.moduleId = mod.id
     const labRefs = f.getAll('labRefs').map((value) => JSON.parse(value))
     if (labRefs.length || x?.raw.labRefs?.length) fields.labRefs = labRefs
     const techRefs = f.getAll('techRefs').map((value) => JSON.parse(value))
     if (techRefs.length || x?.raw.techRefs?.length) fields.techRefs = techRefs
-    if (val('options') || x?.raw.options?.length)
-      fields.options = lines(val('options')).map((row) => {
-        const [name, ...cost] = row.split('|')
-        return { name: name.trim(), cost: cost.join('|').trim() }
-      })
-    if (val('node') || x?.node) fields.nodeId = val('node') || null
-    if (fields.kind === '算法')
+    if (val('category') === '算法')
       fields.algorithm = {
         io: val('io'),
         steps: lines(val('steps')),
@@ -353,6 +391,7 @@ export async function save(p, m, f, id) {
         complexity: val('complexity'),
         edge: val('edge'),
       }
+    else if (x?.raw.algorithm) fields.algorithm = null
   } else if (t === 'idea') {
     fields.text = val('body')
     fields.link = m.link
@@ -390,7 +429,8 @@ export async function save(p, m, f, id) {
     })
   }
   if (val('level') && val('level') !== x?.level && (x || val('level') !== '普通')) args.level = val('level')
-  if (x?.evidence?.length) args.evidence = x.evidence.map((a) => a.sha256)
+  const changed = t === 'card' && x?.raw.choice && choiceKey(x.raw.choice) !== choiceKey(fields.choice)
+  if (x?.evidence?.length && !changed) args.evidence = x.evidence.map((a) => a.sha256)
   const file = f.get('file')
   if (file?.name) {
     const result = await send('attach', {
@@ -455,12 +495,13 @@ function readingCopy(project, data) {
       .join(' · '),
     '按接收顺序列出各版记录。完整字段、事件和附件摘要见 [项目清单](manifest.json)。',
   ]
+  const titles = nodeTitles(data)
   const levels = new Map()
   for (const row of data.revisions) {
     const head = heads.get(row.id)
     const level = row.level || levels.get(row.id) || '普通'
     levels.set(row.id, level)
-    const item = view(head, { ...row, level }, data)
+    const item = view(head, { ...row, level }, data, titles)
     const name = row.type === 'round' ? row.fields.title : title(item)
     lines.push(
       '## ' + headings[row.type] + ' · ' + row.id + ' r' + row.rev + '　' + md(name),
@@ -468,12 +509,11 @@ function readingCopy(project, data) {
         .filter(Boolean)
         .join(' · '),
     )
-    const fields = { ...item.fields }
+    const fields = { 流程节点: item.nodeLabel, ...item.fields }
     if (row.reason) fields['修订原因'] = row.reason
     if (row.type === 'idea' && item.raw.note) fields[item.raw.step] = item.raw.note
     if (row.type === 'node') fields['状态'] = status[item.st]
     if (row.type === 'card') {
-      fields['选型决定'] = decision(item)
       fields['验证汇总'] = row.validation.status
       fields['应测场景'] = item.cases.map(([name, outcome]) => name + ' · ' + status[outcome]).join('\n')
     }

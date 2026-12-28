@@ -19,17 +19,25 @@ created 为 false 时核对原编号，禁止按名称擅自合并。节点进�
 
 ## 选型和追问
 
-下面用 write 新增卡片。算法卡另附 algorithm，含 io、steps 字符串数组、example、complexity、edge。涉及重大替换时在 fields 传 needsOwnerDecision 为 true，保持候选直到负责人决定。
+旧卡缺少 choice 时，只补实现或证据可以带 id、baseRev、reason，传 `"fields":{"impl":"核实后的实现说明"}` 或 `"fields":{}` 与 evidence。要补录技术名，请像新卡一样明确提交本节点和全套选型字段。不要只添一个名称继续使用旧版的整段说明。
+
+先用 read 查 `{"projectId":"P01","type":"node","roundId":"R01"}`，再查 `{"projectId":"P01","id":"N01"}`。核对节点目标与 linked.cards。下面用 write 对本机存储引擎做一次选择。节点“数据库开发”上还可单独决定日志模式，不能将两项打包为“存储模块”。
+
+- nodeId 必须指向同轮流程节点。moduleId 只作分类。kind 写具体类别，例如关系数据库、通信协议或图算法。choice 只写一个具体名称，最长 80 字。省略 title，标题由 choice 生成，不附加副标题。特性及其取舍写进 decide。
+- 同一节点已有相同技术和相同问题时，先读返回的卡号，按原卡追加修订。相同技术在不同节点或解决不同问题时，可以分别记录。
+- purpose、constraint、decide 分别写问题、约束和选择理由。options 列出同一问题的不同备选，cost 逐项说明未选原因。仅当确无替代时传 `"options":[]` 和 noAlternativeReason 说明客观依据。改回有备选时同时传 `"noAlternativeReason":null`。
+- 卡片顶层的 cost 写所选技术的代价，recheck 写具体的复评触发条件。cases 至少一个可核验场景。算法卡另附 algorithm，含 io、steps 字符串数组、example、complexity、edge。重大替换在 fields 传 needsOwnerDecision 为 true，在负责人决定前保持 candidate。
+- 同一问题更换技术时带 id、baseRev、reason，明确重填 choice、decision、decide、cost、recheck、cases 以及备选或唯一依据。重查前一版的实现、引用和适用性。只补实现时单独传 impl。每次写完回读新版本，并从节点 linked.cards 确认归属。
 
 ```json
-{"requestId":"demo-05","projectId":"P01","roundId":"R01","type":"card","level":"内部","fields":{"moduleId":"M01","nodeId":"N01","title":"SQLite","kind":"数据库","purpose":"保存本机修订","constraint":"需要离线运行","decision":"candidate","decide":"本机可独立启动","options":[{"name":"独立数据库","cost":"需要管理额外进程"}],"cost":"写入方需要排队","recheck":"多主机并发时重新评估","cases":[{"key":"restart","name":"重启回读"}],"paths":["src/store.ts"]}}
+{"requestId":"demo-05","projectId":"P01","roundId":"R01","type":"card","level":"内部","fields":{"moduleId":"M01","nodeId":"N01","choice":"SQLite","kind":"关系数据库","purpose":"如何保证本机修订和回执同时落盘？","constraint":"离线运行，不安装额外数据库服务","decision":"candidate","decide":"SQLite 在应用进程中执行事务，修订与回执可一起提交或回滚。","options":[{"name":"JSON 文件","cost":"要自行实现跨文件的一致性与崩溃恢复"}],"cost":"并发写入需要排队","recheck":"出现持续写锁超时或需要跨主机写入时重评","cases":[{"key":"restart","name":"提交后立即重启，核对修订和回执是否同时存在"}],"paths":["src/store.ts"]}}
 ```
 
 用 read 读取 `{"projectId":"P01","id":"DB-01","rev":1,"history":true}`，核对 current.rev 和 revision.rev。以下 write 各自独立，先确定原想法是否已存在。新想法必须有来源，针对整个项目时传 `"link":{"type":"project","id":"P01"}`，针对具体记录时带上编号和当时的版次。历史原话不能覆盖。
 
 ```jsonl
 {"requestId":"demo-06","projectId":"P01","type":"idea","fields":{"text":"重启时如何确认写完了？","link":{"type":"card","id":"DB-01","rev":1}}}
-{"requestId":"demo-07","projectId":"P01","type":"card","id":"DB-01","baseRev":1,"reason":"补充恢复条件","fields":{"decide":"将记录、事件和回执放在同一事务，重启后按请求号回查。"}}
+{"requestId":"demo-07","projectId":"P01","type":"card","id":"DB-01","baseRev":1,"reason":"补充恢复条件","fields":{"impl":"将记录、事件和回执放在同一事务，重启后按请求号回查。"}}
 {"requestId":"demo-08","projectId":"P01","type":"idea","id":"I-01","baseRev":1,"reason":"回应恢复问题","fields":{"step":"分析","note":"DB-01 第 2 版新增事务说明，重启验证尚未完成。"}}
 ```
 
@@ -115,7 +123,7 @@ created 为 false 时核对原编号，禁止按名称擅自合并。节点进�
 
 ### 检索与按需展开
 
-用 techSearch 查询问题。query 必填。env 为环境描述，constraints 和 goals 为字符串数组。先读首批，默认至多 3 条，最多 10 条，整页不超过 4 KiB。unknown 需单独核实。无合格项时说明缺口。只有追查反例时才传 includePaused 为 true。
+用 techSearch 检索本机技术池。query 和 category 至少提供一个，同时提供时取交集。category 传「全部」可从 categoryCounts 查看命中范围内各分类的卡数。一张卡可属于多个分类，不能将各项相加当作总数。可用分类名以工具枚举为准，传「未分类」可查询没有命中分类词的卡。env 为环境描述，constraints 和 goals 为字符串数组。先读首批，默认至多 3 条，最多 10 条，整页不超过 4 KiB。unknown 需单独核实。无合格项时说明缺口。只有追查反例时才传 includePaused 为 true。
 
 ```json
 {

@@ -35,14 +35,17 @@
   z-index: 1;
 }
 .poolFinder .labSearch input[type='search'] {
-  padding-left: 34px;
+  padding-inline: 34px 38px;
   font-size: 13px;
+}
+.poolFinder .labSearch .icon {
+  right: 3px;
+  height: calc(100% - 6px);
 }
 .poolFinder .labSearch svg {
   left: 10px;
 }
-.poolFinder button[aria-pressed='true'] svg,
-.poolSync svg {
+.poolFinder button[aria-expanded='true'] svg {
   color: var(--orange);
 }
 .poolFinder h2 {
@@ -116,6 +119,37 @@
   padding: 6px 10px;
   width: auto;
   font-size: 13px;
+}
+.poolFinderTitle {
+  gap: 6px;
+}
+.poolFinderTitle select {
+  margin-left: auto;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 6px 4px;
+  border-color: var(--edge);
+}
+.poolFinderTitle select:has(option:checked:not([value=''])) {
+  color: var(--burn);
+  border-color: var(--orange);
+}
+.poolTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.poolTags span {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--soft);
+  color: #53534e;
+}
+.poolTags .poolTagActive {
+  background: var(--warm);
+  color: var(--burn);
 }
 .poolArticle,
 .poolEmpty {
@@ -317,7 +351,7 @@
 .poolDialog p {
   margin: 12px 0;
 }
-.poolDialog label:not(.poolUpload) {
+.poolDialog label {
   display: block;
   margin-top: 14px;
 }
@@ -325,20 +359,6 @@
   display: block;
   width: 100%;
   margin-top: 6px;
-}
-.poolUpload {
-  position: relative;
-  overflow: hidden;
-  cursor: pointer;
-}
-.poolUpload:focus-within {
-  outline: 2px solid var(--orange);
-}
-.poolUpload input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
 }
 .poolToast {
   position: fixed;
@@ -358,7 +378,6 @@
   .poolLimits {
     grid-template-columns: minmax(0, 1fr);
   }
-  .poolSync span,
   .pool .labBack span {
     display: none;
   }
@@ -403,9 +422,12 @@
     width: 196px;
     padding: 7px;
   }
-  .poolList > button span {
+  .poolList > button > span:not(.poolTags) {
     max-height: 36px;
     overflow: hidden;
+  }
+  .poolTags span {
+    padding-inline: 4px;
   }
   .poolList strong {
     font-size: 14px;

@@ -62,16 +62,31 @@ export function seed(f: Fixture, actor: Actor = f.agent) {
 
 const CARD_FIELDS = {
   moduleId: 'M01',
+  nodeId: 'N01',
   title: 'SQLite',
+  choice: 'SQLite',
   kind: '数据库',
-  purpose: '本机怎样保存记录',
-  constraint: '使用本地数据库',
+  purpose: '本机重启后如何完整读回记录及其修订历史？',
+  constraint: '只允许本机存储，不能依赖常驻服务。',
   decision: 'candidate',
-  decide: '先试用，重启后复核',
+  decide: 'SQLite 支持在一个本地事务中提交记录和修订，无需额外部署服务。',
+  options: [{ name: 'JSON 文件', cost: '需要自行处理多文件的一致性和崩溃恢复。' }],
+  cost: '同时只能有一个事务写入。',
+  recheck: '多个宿主同时提交时持续出现锁等待。',
   cases: [
     { key: 'offline', name: '离线可用' },
     { key: 'restart', name: '重启后可读' },
   ],
+}
+
+/** 同一技术用于另一项选型，重试请求时不能重复提交。 */
+export const receiptFields = {
+  purpose: '客户端断线重试时，如何识别已经提交过的请求？',
+  decide: 'SQLite 的唯一约束可以在提交事务中阻止重复写入相同请求号。',
+  options: [{ name: '内存集合', cost: '重启后无法判断请求是否已经提交。' }],
+  cost: '需要保存回执并维护请求号唯一索引。',
+  recheck: '回执占用空间超过本机预算时复核保留周期。',
+  cases: [{ key: 'replay', name: '重启后重发同一请求只得到一份回执' }],
 }
 
 export const card = (extra: Partial<WriteInput> = {}): WriteInput => ({

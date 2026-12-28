@@ -142,6 +142,7 @@ function Flow() {
               追问 <ArrowUpRight />
             </button>
           </div>
+          <NodeChoices node={x} viewed={viewed} />
           <Fields fields={viewed.fields} />
           <Links record={viewed} />
         </>
@@ -162,13 +163,68 @@ function Flow() {
                 查看最新节点
               </button>
             )}
-            <button className="outline" onClick={() => pop({ type: 'card', node: x })}>
-              添加技术卡
-            </button>
           </>
         )}
       </div>
     </>
+  )
+}
+function NodeChoices({ node, viewed }) {
+  const { p, pop, open } = useApp()
+  const next = node.versions.find((v) => v.rev === viewed.rev + 1)
+  const active = [], moved = []
+  for (const card of p.cards) {
+    const current = next ? card.versions.findLast((v) => v.sequence < next.sequence) : card
+    if (!current) continue
+    if (current.node === node.id) active.push(current)
+    else {
+      const earlier = card.versions.findLast((v) => v.rev < current.rev && v.node === node.id)
+      if (earlier) moved.push(earlier)
+    }
+  }
+  const row = (card) => (
+    <button className="nodeChoice" key={card.id} onClick={() => open(card.id, card.rev)}>
+      <span>
+        <b>{card.title}</b>
+        <small>{card.id} · r{card.rev}{!card.choice && ' · 旧版记录'}</small>
+      </span>
+      <Status value={decision(card)} />
+      <Status value={caseInfo(card).result} />
+      <ArrowUpRight />
+    </button>
+  )
+  return (
+    <section className="nodeChoices" aria-label="本节点的技术选型">
+      <div className="sectionHead">
+        <h3>本节点的技术选型 <small>{active.length}</small></h3>
+        {!next && (
+          <button className="morelink" onClick={() => pop({ type: 'card', node })}>
+            <Plus /> 添加技术卡
+          </button>
+        )}
+      </div>
+      {next && <p className="caption">按本节点第 {viewed.rev} 版结束前收到的技术卡显示。</p>}
+      {active.length ? active.map(row) : <p className="caption">该节点暂无技术选型。</p>}
+      {!!moved.length && (
+        <details>
+          <summary>已转到其他节点的选型 · 查看原版本（{moved.length}）</summary>
+          {moved.map(row)}
+        </details>
+      )}
+    </section>
+  )
+}
+function CardNode({ card }) {
+  const { p, open } = useApp()
+  const node = find(p, card.node)
+  return node?.type === 'node' ? (
+    <button className="cardNode" onClick={() => open(node.id)}>
+      <span>流程节点</span>
+      <b>{card.nodeLabel}</b>
+      <ArrowUpRight />
+    </button>
+  ) : (
+    <p className="caption">{card.node ? '关联的流程节点不可用' : '此版本尚未关联流程节点'}</p>
   )
 }
 function Fields({ fields }) {
@@ -189,14 +245,18 @@ function Fields({ fields }) {
 }
 function Links({ record: x }) {
   const { p, notify } = useApp()
+  const refs = x.refs.filter((r) => x.type !== 'card' || r.id !== x.node)
   const related = p.local.filter(
     (y) =>
+      !(x.type === 'node' && y.type === 'card') &&
       y.refs?.some((r) => r.id === x.id && (!r.rev || r.rev === x.rev)) &&
-      !x.refs?.some((z) => z.id === y.id),
+      !x.refs.some((z) => z.id === y.id),
   )
+  if (!refs.length && !related.length && !x.evidence.length) return null
   return (
     <>
-      {x.refs?.map((r) => (
+      {x.type !== 'node' && <h3>关联记录与证据</h3>}
+      {refs.map((r) => (
         <LinkRow key={r.id + ':' + r.rev} id={r.id} r={r.rev} />
       ))}
       {related.map((y) => (
@@ -265,12 +325,14 @@ function RecordView() {
                   r{v.rev} · {v.reason || '首次登记'}
                 </h3>
                 <h2>{title(v)}</h2>
+                {card && <CardNode card={v} />}
                 <Fields fields={v.fields} />
               </section>
             ))}
         </div>
       ) : (
         <>
+          {card && <CardNode card={current} />}
           <p className="caption">
             {current.by} · {current.at} {current.level && '· ' + current.level}
           </p>
@@ -307,7 +369,6 @@ function RecordView() {
                 <p>{a.text}</p>
               </div>
             ))}
-          <h3>关联记录与证据</h3>
           <Links record={current} />
           <div className="toolbar">
             {idea && rev === x.rev ? (
@@ -319,9 +380,14 @@ function RecordView() {
                 追问此版
               </button>
             )}
+            {card && !x.choice && rev === x.rev && (
+              <button className="outline" onClick={() => pop({ type: 'supplement', record: x })}>
+                补充资料
+              </button>
+            )}
             {!idea && x.type !== 'result' && rev === x.rev && (
               <button className="outline" onClick={() => pop({ type: card ? 'card' : 'report', record: x })}>
-                追加修订
+                {card && !x.choice ? '修订选型' : '追加修订'}
               </button>
             )}
             {rev !== x.rev && (

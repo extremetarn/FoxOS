@@ -580,3 +580,96 @@ dialog .option > span {
     display: none;
   }
 }
+
+dialog label[hidden] {
+  display: none;
+}
+.choiceGroup .sectionHead {
+  flex-wrap: wrap;
+}
+.choiceNode {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 16px;
+}
+.choiceNode b,
+.archiveCard {
+  overflow-wrap: anywhere;
+}
+.choiceGroup .archiveCard {
+  text-align: left;
+}
+.choiceGroup .archiveCard h2 {
+  color: var(--burn);
+}
+.choiceGroup .archiveCard > div:last-child {
+  flex-wrap: wrap;
+}
+.view-cards .recordData dd {
+  min-width: 0;
+}
+
+.nodeChoices {
+  padding: 12px 16px;
+  background: var(--fog);
+  border-left: 3px solid var(--orange);
+}
+.nodeChoices .sectionHead,
+.nodeChoices h3 {
+  margin: 0;
+  flex-wrap: wrap;
+}
+.nodeChoices summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+.nodeChoice {
+  width: 100%;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--edge);
+  margin-top: 8px;
+  padding: 10px 0 2px;
+}
+.nodeChoice > span:first-child {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.nodeChoice b,
+.cardNode b {
+  overflow-wrap: anywhere;
+  color: var(--burn);
+}
+.nodeChoice small {
+  display: block;
+  margin-top: 4px;
+}
+.cardNode {
+  max-width: 100%;
+  justify-content: flex-start;
+  margin-top: 12px;
+  border-radius: 5px;
+  padding: 8px 12px;
+  background: var(--warm);
+}
+.cardNode span {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.nodeChoice:hover b,
+.cardNode:hover b {
+  text-decoration: underline;
+}
+
+.node .choiceCount {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+  color: var(--burn);
+  font-weight: 600;
+}
+.node .choiceCount span {
+  color: inherit;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

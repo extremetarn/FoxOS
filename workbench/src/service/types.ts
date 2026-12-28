@@ -46,13 +46,13 @@ export type ToolName = 'context' | 'register' | 'read' | 'attach' | 'write' | 'r
 // labRoundRevisions   key = JSON.stringify([题号, 轮次, 版次])        轮次各版，只追加
 // labAttachments      key = JSON.stringify([上传者编号, sha256])      实验室证据的元数据，每个上传者对同一内容各记一条
 // 以下是技术储备池。它不在任何项目下，不进事件台，池里不分级别。
-// 卡号形如 T-1a2b3c4d，采用编号形如 U-1a2b3c4d，操作编号 op 是 16 位十六进制，都带随机部分，跨端唯一。
+// 卡号形如 T-1a2b3c4d，采用编号形如 U-1a2b3c4d，操作编号 op 是 16 位十六进制，都带随机部分。
 // techCards            key = JSON.stringify([卡号])                      卡头：当前版与并存的分支
 // techRevisions        key = JSON.stringify([卡号, 操作编号])              卡片各版，按操作编号各存一份
 // techRecords          key = JSON.stringify([操作编号])                    实现、验证与失败记录，只追加
 // techAdoptions        key = JSON.stringify([采用编号])                    项目采用记录
 // techVisits           key = JSON.stringify([采用编号, 操作编号])          采用后的回访，只追加
-// _techExchange        key = "remote:" + 操作编号                          交换时记下哪些操作来自别的端
+// _techExchange        key = "remote:" + 操作编号                          兼容旧库，保留外部记录来源标记
 export const BUCKETS = {
   projects: 'projects',
   records: 'records',
@@ -214,8 +214,12 @@ export interface NodeFields {
 export interface CardFields {
   /** 所属模块。建档后不能更换。 */
   moduleId: string
-  /** 关联的流程节点。每一版记下当时关联的节点，没有为 null。 */
+  /** 每版保留当时的流程节点。早期项目卡可能没有节点。 */
   nodeId: string | null
+  /** 该节点选用或拟选的一个方案。历史版本可缺失，不能从标题推断。 */
+  choice?: string
+  /** 外部约束使其他方案不可行时，记录约束的依据。 */
+  noAlternativeReason?: string | null
   title: string
   kind: string
   purpose: string
@@ -839,7 +843,7 @@ export interface LabWriteOutput {
 
 // ── 技术储备池 ──────────────────────────────────────────────
 // 跨项目的技术储备卡库，加专用的检索工具。不在任何项目下，不进事件台，池里不分级别。
-// 每次写入是一个带跨端唯一编号的操作：同步时按编号合并，重试不增卡、不增版。
+// 每次写入都有唯一的操作编号，同一请求重试不增卡、不增版。
 /** 储备卡的文字字段。十项都必填，没有结论的写「未测」和原因。修订时与上一版合并；这里只能写可共享的内容。 */
 export interface TechFields {
   /** 一句话说明解决什么问题。 */
@@ -872,7 +876,7 @@ export interface TechOrigin {
   /** 可共享的说明。 */
   note: string | null
 }
-/** 入池时记下的核验依据：当时服务算出的实验室成熟度。另一端同步时不拉取实验室原件。 */
+/** 入池时记下的核验依据：当时服务算出的实验室成熟度。旧版导入的记录可能没有本机实验原件。 */
 export interface TechBasis {
   subject: string
   subjectRev: number
@@ -885,7 +889,7 @@ export interface TechRevision {
   id: string
   rev: number
   prevRev: number | null
-  /** 上一版的操作编号。版次号在两端各改时会重号，主线靠它认定；第 1 版为 null。 */
+  /** 上一版的操作编号。历史分支可能同版次，主线靠它认定，第 1 版为 null。 */
   parent: string | null
   /** 写下这一版的操作编号，也是它的存储键。 */
   op: string
@@ -916,7 +920,7 @@ export interface TechCard {
   createdAt: string
   createdBy: ActorRef
   updatedAt: string
-  /** 两端在同一基准上各改各的：没有成为当前版的那些版本的操作编号，待裁决。 */
+  /** 历史并存版本的操作编号，待裁决。 */
   pending: string[]
 }
 export type TechRecordKind = 'impl' | 'verify' | 'failure'
@@ -1029,30 +1033,6 @@ export interface TechRefView {
   /** 这一版之后仍有未关闭的暂停项。 */
   paused?: true
 }
-/** 交换包里的一行不带请求编号、回执编号，也不带经手人的编号与名称：这些是本端的事，只留角色。 */
-export type PackActor = Pick<ActorRef, 'role'>
-export type TechPackRevision = Omit<TechRevision, 'requestId' | 'code' | 'actor'> & { actor: PackActor }
-export type TechPackRecord = Omit<TechRecord, 'requestId' | 'code' | 'actor'> & { actor: PackActor }
-export type TechPackAdoption = Omit<TechAdoption, 'requestId' | 'code' | 'actor'> & { actor: PackActor }
-export type TechPackVisit = Omit<TechVisit, 'requestId' | 'code' | 'actor'> & { actor: PackActor }
-/** 两端交换用的一包内容。只含池里的可共享内容，不含实验室或项目的原件。 */
-export interface TechPack {
-  format: 1
-  revisions: TechPackRevision[]
-  records: TechPackRecord[]
-  adoptions: TechPackAdoption[]
-  visits: TechPackVisit[]
-}
-/** 导入一包后的结果。added 是本端原来没有的操作，known 是本端已有的同一操作。 */
-export interface TechImportReport {
-  format: 1
-  added: { revisions: number; records: number; adoptions: number; visits: number }
-  known: { revisions: number; records: number; adoptions: number; visits: number }
-  /** 当前版往前走的卡：从哪一版到哪一版。 */
-  heads: { id: string; from: number; to: number }[]
-  /** 导入后仍有并存待裁决版本的卡。 */
-  pending: { id: string; rev: number; ops: string[] }[]
-}
 /** 卡的暂停状态。 */
 export interface TechPaused {
   paused: boolean
@@ -1060,8 +1040,9 @@ export interface TechPaused {
 }
 
 export interface TechSearchInput {
-  /** 要解决的问题或关键字，必填。 */
-  query: string
+  /** 关键词或分类至少选一项。 */
+  query?: string
+  category?: string
   /** 运行环境。 */
   env?: string
   /** 硬约束。 */
@@ -1077,6 +1058,8 @@ export interface TechSearchInput {
 export interface TechItem {
   id: string
   rev: number
+  op: string
+  categories: string[]
   title: string
   /** 一句话命中理由。 */
   why: string
@@ -1094,6 +1077,7 @@ export interface TechItem {
 export interface TechSearchOutput {
   endpoint: 'workbench'
   items: TechItem[]
+  categoryCounts?: Record<string, number>
   /** 符合条件的卡总数。 */
   total: number
   nextCursor?: string

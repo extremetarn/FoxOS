@@ -34,6 +34,7 @@ import { key, TECH_CARD_ID, TECH_OP, sha256Hex, stableStringify } from './ids.ts
 import { optString, requireString, needs } from './input.ts'
 import { ServiceError } from './errors.ts'
 import { tierOf } from './lab.ts'
+import { categories, classifyWithReasons } from './pool-category.ts'
 
 type Reader = Pick<Tx, 'get' | 'list'>
 const endpoint = 'workbench' as const
@@ -104,7 +105,7 @@ const weights = {
 const names = Object.keys(weights) as TechField[]
 type Index = Map<string, Set<TechField>>
 // Bounded, process-local cache of tokens. Never send queries or text to an index service.
-const indexes = new Map<string, Index>()
+const indexes = new Map<string, { idx: Index; labels: Map<string, string> }>()
 let entries = 0
 function tokenize(r: TechRevision) {
   const cacheKey = r.op + sha256Hex(JSON.stringify(r.fields))
@@ -116,14 +117,15 @@ function tokenize(r: TechRevision) {
       if (!idx.has(term)) idx.set(term, new Set())
       idx.get(term)!.add(name)
     }
-  indexes.set(cacheKey, idx)
+  const indexed = { idx, labels: classifyWithReasons(r.fields) }
+  indexes.set(cacheKey, indexed)
   entries += idx.size
   while (entries > 120000 || indexes.size > 256) {
     const oldest = indexes.keys().next().value!
-    entries -= indexes.get(oldest)!.size
+    entries -= indexes.get(oldest)!.idx.size
     indexes.delete(oldest)
   }
-  return idx
+  return indexed
 }
 function criteria(raw: unknown, k: string) {
   if (raw === undefined) return []
@@ -148,8 +150,20 @@ function evidence(index: PoolIndex, revs: TechRevision[], head: TechRevision) {
       .at(-1) ?? null
   return { evidence: (practice ? '实践' : measured ? '实测' : '推演') as TechItem['evidence'], checkedAt }
 }
+const evidenceRank = { 实践: 2, 实测: 1, 推演: 0 }
+function byEvidence(a: TechItem, b: TechItem) {
+  return (
+    evidenceRank[b.evidence] - evidenceRank[a.evidence] ||
+    (b.checkedAt ?? '').localeCompare(a.checkedAt ?? '')
+  )
+}
 export function techSearch(tx: Reader, actor: Actor, input: TechSearchInput): TechSearchOutput {
-  const query = requireString(input.query, 'query', '要查找的问题')
+  const category = optString(input.category, 'category', 40)
+  if (category && category !== '全部' && !categories.includes(category))
+    throw needs(['category'], '请用分类名筛选，或传「全部」查看分类计数。')
+  const query = category
+    ? (optString(input.query, 'query', 200) ?? '')
+    : requireString(input.query, 'query', '要查找的问题')
   const env = optString(input.env, 'env', 500)
   const constraints = criteria(input.constraints, 'constraints')
   const goals = criteria(input.goals, 'goals')
@@ -164,7 +178,11 @@ export function techSearch(tx: Reader, actor: Actor, input: TechSearchInput): Te
   const docs = tx.list<TechCard>(BUCKETS.techCards).flatMap((card) => {
     const revs = versions.get(card.id) ?? []
     const head = revs.find((v) => v.op === card.head)
-    return head ? [{ head, revs, idx: tokenize(head) }] : []
+    if (!head) return []
+    const indexed = tokenize(head)
+    return !category || category === '全部' || indexed.labels.has(category)
+      ? [{ head, revs, ...indexed }]
+      : []
   })
   const freq = new Map(
     words.map((word) => [
@@ -173,12 +191,13 @@ export function techSearch(tx: Reader, actor: Actor, input: TechSearchInput): Te
     ]),
   )
   const matches: { score: number; item: TechItem; op: string }[] = []
-  for (const { head, revs, idx } of docs) {
+  const counts: Record<string, number> = {}
+  for (const { head, revs, idx, labels } of docs) {
     const { id, rev, fields } = head
     const hits = new Set<TechField>(),
       found: string[] = []
     const exact = id.toLowerCase() === query.toLowerCase()
-    let score = exact ? 100000 : 0
+    let score = exact ? 100000 : query ? 0 : 1
     for (const word of words) {
       const refs = idx.get(word)
       if (!refs) continue
@@ -210,10 +229,18 @@ export function techSearch(tx: Reader, actor: Actor, input: TechSearchInput): Te
       .slice(0, 3)
       .map((n) => TECH_LABEL[n])
       .join('、')
-    const why = exact ? '卡号一致' : clip(places + '命中「' + found.slice(0, 8).join('、') + '」', 120)
+    if (category === '全部') for (const name of labels.keys()) counts[name] = (counts[name] ?? 0) + 1
+    const match = exact ? '卡号一致' : query ? places + '命中「' + found.slice(0, 8).join('、') + '」' : ''
+    const label = category && category !== '全部' ? category : labels.keys().next().value
+    const why = clip(
+      [label && category ? label + ' · ' + labels.get(label) : '', match].filter(Boolean).join('，'),
+      120,
+    )
     const item: TechItem = {
       id,
       rev,
+      op: head.op,
+      categories: [...labels.keys()],
       title: clip(fields.title, 80),
       why,
       limit: clip(fields.excludes.split(/[。！？；\n]/u)[0] || fields.excludes, 100),
@@ -227,6 +254,7 @@ export function techSearch(tx: Reader, actor: Actor, input: TechSearchInput): Te
     (a, b) =>
       Number(!!a.item.paused) - Number(!!b.item.paused) ||
       b.score - a.score ||
+      (!query && byEvidence(a.item, b.item)) ||
       a.item.id.localeCompare(b.item.id),
   )
   const total = matches.length
@@ -239,6 +267,7 @@ export function techSearch(tx: Reader, actor: Actor, input: TechSearchInput): Te
     'search',
     actor.id,
     query,
+    category ?? null,
     env,
     constraints,
     goals,
@@ -250,6 +279,7 @@ export function techSearch(tx: Reader, actor: Actor, input: TechSearchInput): Te
     endpoint,
     items,
     total,
+    ...(category === '全部' && start === 0 ? { categoryCounts: counts } : {}),
     ...(!total ? { message: '没有符合当前检索条件的技术储备卡。' } : {}),
     ...(start + items.length < total ? { nextCursor: encode(start + items.length) } : {}),
   })

@@ -674,7 +674,7 @@ export function LinkRow({ id, r, label }) {
         {x.code}
         {r ? ' r' + r : ''}
       </small>
-      <span>{label || title(x)}</span>
+      <span>{label || title(x.versions?.find((v) => v.rev === r) || x)}</span>
       <CaretRight />
     </button>
   )
@@ -789,9 +789,12 @@ function Inspector() {
           )}
           <h3>关联记录</h3>
           {p.local
-            .filter((y) => y.refs?.some((r) => r.id === x.id) || x.refs?.some((r) => r.id === y.id))
+            .filter((y) =>
+              y.refs?.some((r) => r.id === viewed.id && (!r.rev || r.rev === viewed.rev)) ||
+              viewed.refs?.some((r) => r.id === y.id),
+            )
             .map((y) => (
-              <LinkRow key={y.id} id={y.id} r={x.refs?.find((r) => r.id === y.id)?.rev} />
+              <LinkRow key={y.id} id={y.id} r={viewed.refs?.find((r) => r.id === y.id)?.rev} />
             ))}
           <button className="morelink" onClick={() => ask()}>
             <Plus />

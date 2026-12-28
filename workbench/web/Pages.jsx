@@ -246,6 +246,11 @@ export function Diagram({ select, chosen }) {
     ref = useRef(),
     canvas = useRef()
   const { cols, blocked } = layers(p.nodes, p.edges)
+  const choices = new Map()
+  for (const card of p.cards) {
+    if (!choices.has(card.node)) choices.set(card.node, [])
+    choices.get(card.node).push(card.choice || card.title)
+  }
   useLayoutEffect(() => {
     const board = ref.current?.parentElement
     const node = ref.current?.querySelector('[data-n="' + CSS.escape(chosen.id) + '"]')
@@ -311,6 +316,12 @@ export function Diagram({ select, chosen }) {
               </small>
               <b>{n.t}</b>
               <span>{status[n.st]}</span>
+              {choices.has(n.id) && (
+                <span className="choiceCount" title={choices.get(n.id).join('、')}>
+                  <span>{choices.get(n.id)[0]}</span>
+                  {choices.get(n.id).length > 1 && <strong>+{choices.get(n.id).length - 1}</strong>}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -319,41 +330,69 @@ export function Diagram({ select, chosen }) {
   )
 }
 export function Archives() {
-  const { p, open } = useApp(),
+  const { p, open, pop } = useApp(),
     [mode, set] = useState('全部')
+  const groups = new Map(p.nodes.map((node) => [node.id, { node, cards: [] }]))
+  groups.set(null, { node: null, cards: [] })
+  for (const card of p.cards) {
+    if (mode === '全部' || decision(card) === mode)
+      (groups.get(card.node) || groups.get(null)).cards.push(card)
+  }
+  const visible = [...groups.values()].filter((group) => group.cards.length)
   return (
     <>
       <Heading>技术档案</Heading>
       <div className="sectionHead">
-        <h2>模块选型</h2>
+        <h2>按流程节点查看选型</h2>
         <Switch labels={['全部', '已采用', '候选']} value={mode} onChange={set} />
       </div>
-      <div className="archive">
-        {p.cards
-          .filter((c) => mode === '全部' || decision(c) === mode)
-          .map((c) => (
-            <button key={c.id} className="archiveCard" data-step onClick={() => open(c.id)}>
-              <div>
-                <TechIcon c={c} />
-                <small>
-                  {c.code} / r{c.rev}
-                </small>
-                <ArrowUpRight />
-              </div>
-              <h2>{c.title}</h2>
-              <b>
-                {c.mod} · {c.kind}
-              </b>
-              <p>{c.purpose}</p>
-              <div>
-                <Status value={decision(c)} />
-                <Status value={caseInfo(c).result} />
-              </div>
-            </button>
-          ))}
-      </div>
-      {!p.cards.some((c) => mode === '全部' || decision(c) === mode) && (
-        <p className="empty">暂无匹配的技术卡</p>
+      {visible.map(({ node, cards }) => (
+        <section className="choiceGroup" key={node?.id || 'unlinked'}>
+          <div className="sectionHead">
+            {node ? (
+              <>
+                <button className="choiceNode" onClick={() => open(node.id)}>
+                  <small className="accent">{node.id}</small>
+                  <b>{node.t}</b>
+                  <ArrowUpRight />
+                </button>
+                <button className="morelink" onClick={() => pop({ type: 'card', node })}>
+                  <Plus /> 添加技术卡
+                </button>
+              </>
+            ) : <b>待关联本轮流程节点</b>}
+          </div>
+          <div className="archive">
+            {cards.map((c) => (
+              <button key={c.id} className="archiveCard" data-step onClick={() => open(c.id)}>
+                <div>
+                  <TechIcon c={c} />
+                  <small>{c.code} / r{c.rev} · {c.kind}</small>
+                  <ArrowUpRight />
+                </div>
+                <h2>{c.title}</h2>
+                {!c.choice && <small>旧版记录</small>}
+                <p>{c.purpose}</p>
+                <div>
+                  <Status value={decision(c)} />
+                  <Status value={caseInfo(c).result} />
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      ))}
+      {!visible.length && (
+        <p className="empty">{p.cards.length ? '暂无匹配的技术卡' : '每张技术卡记录一次选型，说明采用理由、代价和验证场景。'}</p>
+      )}
+      {!p.nodes.length ? (
+        <button className="outline" onClick={() => pop({ type: 'node' })}>
+          <Plus /> 先登记流程节点
+        </button>
+      ) : !p.cards.length && (
+        <button className="outline" onClick={() => pop({ type: 'card' })}>
+          <Plus /> 添加技术卡
+        </button>
       )}
     </>
   )

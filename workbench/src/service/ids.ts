@@ -9,7 +9,7 @@ export const attachmentId = (sha256: string) => 'A-' + sha256.slice(0, 16)
 export const RESERVED_MODULE_CODES: readonly string[] = ['RP']
 /** 思维实验室的题号，如 S-01。 */
 export const LAB_SUBJECT_ID = /^S-\d{2,}$/
-/** 技术储备池的卡号、采用编号与操作编号。编号里带随机部分，两端各自写入也不会重号。 */
+/** 技术储备池的卡号、采用编号与操作编号。编号里带随机部分。 */
 export const TECH_CARD_ID = /^T-[0-9a-f]{8}$/
 export const TECH_ADOPTION_ID = /^U-[0-9a-f]{8}$/
 export const TECH_OP = /^[0-9a-f]{16}$/
